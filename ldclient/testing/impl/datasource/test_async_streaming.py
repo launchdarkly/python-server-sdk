@@ -18,9 +18,11 @@ from aiohttp.client_reqrep import ConnectionKey
 
 from ldclient.config import Config
 from ldclient.impl.datasource import async_streaming
+from ldclient.impl.datasource.async_status import AsyncDataSourceUpdateSinkImpl
 from ldclient.impl.datasource.async_streaming import (
     AsyncStreamingUpdateProcessor
 )
+from ldclient.impl.listeners import Listeners
 from ldclient.impl.model import ModelEntity
 from ldclient.impl.retry import (
     EXTENDED_CEILING_DELAY,
@@ -922,6 +924,61 @@ async def test_off_is_reported_before_teardown():
 
     assert DataSourceState.OFF in order
     assert order.index(DataSourceState.OFF) < order.index('closed')
+
+
+def _make_config_with_sink():
+    store = MockAsyncFeatureStore()
+    config = _make_config()
+    sink = AsyncDataSourceUpdateSinkImpl(store, Listeners(), Listeners())
+    config._data_source_update_sink = sink
+    return config, store, sink
+
+
+@pytest.mark.asyncio
+async def test_records_environment_id_from_stream_headers():
+    config, store, sink = _make_config_with_sink()
+    actions = [_RealStart(headers={'X-LD-EnvID': 'env-abc-123'}), _event('put', _make_put_data())]
+
+    proc, _, ready, _ = await _run_with_actions(actions, config=config, store=store)
+
+    assert ready.is_set()
+    assert sink.environment_id == 'env-abc-123'
+
+    await proc.stop()
+
+
+@pytest.mark.asyncio
+async def test_environment_id_is_none_when_not_provided():
+    config, store, sink = _make_config_with_sink()
+    actions = [_start(), _event('put', _make_put_data())]
+
+    proc, _, ready, _ = await _run_with_actions(actions, config=config, store=store)
+
+    assert ready.is_set()
+    assert sink.environment_id is None
+
+    await proc.stop()
+
+
+@pytest.mark.asyncio
+async def test_does_not_record_environment_id_from_error_response_headers():
+    from ld_eventsource.errors import HTTPStatusError
+
+    config, store, sink = _make_config_with_sink()
+    actions = [
+        _fault(error=HTTPStatusError(503, {'X-LD-EnvID': 'env-from-error'})),
+        _start(),
+        _event('put', _make_put_data()),
+    ]
+
+    proc, _, ready, _ = await _run_with_actions(
+        actions, config=config, store=store, retry_state=_fast_retry_state(),
+    )
+
+    assert ready.is_set()
+    assert sink.environment_id is None
+
+    await proc.stop()
 
 
 def test_stream_init_duration_unaffected_by_wall_clock_step(monkeypatch):

@@ -472,3 +472,18 @@ def test_environment_id_is_none_when_requester_provides_no_headers():
     assert ready.wait(2)
 
     assert sink.environment_id is None
+
+
+def test_mock_requester_with_only_get_all_data_initializes():
+    # On Python 3.10 and 3.11, every mock passed the runtime_checkable
+    # isinstance check. The processor then called a method that the test
+    # did not configure, and the store never initialized.
+    requester = mock.MagicMock()
+    requester.get_all_data.return_value = {FEATURES: {}, SEGMENTS: {}}
+
+    global pp
+    pp = PollingUpdateProcessor(Config("SDK_KEY"), requester, store, ready)
+    pp.start()
+    assert ready.wait(2)
+
+    assert store.initialized

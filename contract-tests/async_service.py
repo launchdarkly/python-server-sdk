@@ -62,6 +62,7 @@ async def handle_status(request: aiohttp.web.Request) -> aiohttp.web.Response:
             'instance-id',
             'anonymous-redaction',
             'evaluation-hooks',
+            'hook-environment-id',
             'omit-anonymous-contexts',
             'client-prereq-events',
             'flag-change-listeners',
