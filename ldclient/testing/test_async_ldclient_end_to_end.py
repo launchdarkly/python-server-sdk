@@ -55,4 +55,5 @@ async def test_hooks_receive_environment_id_in_polling_mode():
             assert await client.is_initialized()
             await client.variation(always_true_flag['key'], user, False)
 
+            assert len(hook.contexts) == 1
             assert hook.contexts[0].environment_id == 'env-abc-123'
