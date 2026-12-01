@@ -5,7 +5,7 @@ Default implementation of the polling component.
 # currently excluded from documentation - see docs/README.md
 
 import time
-from typing import Any, Mapping, Optional, Protocol, Tuple, runtime_checkable
+from typing import Any, Mapping, Optional, Protocol, Tuple, cast
 
 from ldclient.async_config import AsyncConfig
 from ldclient.impl.aio.concurrency import AsyncEvent, AsyncRepeatingTask
@@ -34,7 +34,6 @@ from ldclient.interfaces import (
 )
 
 
-@runtime_checkable
 class _AsyncFeatureRequesterWithHeaders(Protocol):
     async def get_all_data_with_headers(self) -> Tuple[Any, Optional[Mapping[str, str]]]:
         ...
@@ -83,8 +82,11 @@ class AsyncPollingUpdateProcessor(AsyncUpdateProcessor):
         Externally provided feature requesters are not required to surface
         response headers, so fall back to the data-only method.
         """
-        if isinstance(self._requester, _AsyncFeatureRequesterWithHeaders):
-            return await self._requester.get_all_data_with_headers()
+        # Look up the method on the class, not on the instance. On Python 3.10
+        # and 3.11, isinstance with a runtime_checkable Protocol uses hasattr.
+        # Every mock instance passes that check.
+        if hasattr(self._requester.__class__, 'get_all_data_with_headers'):
+            return await cast(_AsyncFeatureRequesterWithHeaders, self._requester).get_all_data_with_headers()
 
         return (await self._requester.get_all_data(), None)
 

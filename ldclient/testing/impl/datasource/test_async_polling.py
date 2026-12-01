@@ -83,8 +83,9 @@ def make_processor(config=None, store=None, ready=None, requester=None, retry_st
     if ready is None:
         ready = asyncio.Event()
     if requester is None:
-        requester = MagicMock()
-        requester.close = AsyncMock()
+        # The spec gives the mock the real requester class, so the processor
+        # sees get_all_data_with_headers and calls it.
+        requester = MagicMock(spec=AsyncFeatureRequesterImpl)
     return AsyncPollingUpdateProcessor(
         config=config,
         requester=requester,
@@ -461,7 +462,7 @@ class TestAsyncPollingUpdateProcessor:
         async def close():
             order.append('transport_closed')
 
-        requester = MagicMock()
+        requester = MagicMock(spec=AsyncFeatureRequesterImpl)
         requester.get_all_data_with_headers = slow_poll
         requester.close = close
 
@@ -687,7 +688,7 @@ class TestAsyncPollingUpdateProcessor:
         # If the caller of stop() is cancelled while it waits for the poll to
         # finish, the owned transport must still be closed (the close is in a
         # finally), rather than leaking.
-        requester = MagicMock()
+        requester = MagicMock(spec=AsyncFeatureRequesterImpl)
         requester.close = AsyncMock()
         processor = make_processor(requester=requester)
 
@@ -707,3 +708,21 @@ class TestAsyncPollingUpdateProcessor:
             await stop_task
 
         requester.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_mock_requester_with_only_get_all_data_initializes(self):
+        # On Python 3.10 and 3.11, every mock passed the runtime_checkable
+        # isinstance check. The processor then called a method that the test
+        # did not configure, and the store never initialized.
+        requester = MagicMock()
+        requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        requester.close = AsyncMock()
+
+        store = MockAsyncFeatureStore()
+        ready = asyncio.Event()
+        processor = make_processor(store=store, ready=ready, requester=requester)
+
+        await processor._fetch_and_store()
+
+        assert ready.is_set()
+        assert store.initialized
