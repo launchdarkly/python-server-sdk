@@ -18,6 +18,8 @@ from ldclient.impl.datasource.async_feature_requester import (
     AsyncFeatureRequesterImpl
 )
 from ldclient.impl.datasource.async_polling import AsyncPollingUpdateProcessor
+from ldclient.impl.datasource.async_status import AsyncDataSourceUpdateSinkImpl
+from ldclient.impl.listeners import Listeners
 from ldclient.impl.retry import (
     POLLING_RESET_SUCCESSES,
     AfterConsecutiveSuccesses,
@@ -137,6 +139,19 @@ class TestAsyncFeatureRequesterImpl:
         # The cached etag is sent as If-None-Match
         headers = transport.request.call_args.kwargs['headers']
         assert headers['If-None-Match'] == '"abc"'
+
+    @pytest.mark.asyncio
+    async def test_get_all_data_with_headers_returns_response_headers(self):
+        config = make_config()
+        transport = make_transport(
+            TransportResponse(200, {'X-LD-EnvID': 'env-abc-123'}, '{"flags": {}, "segments": {}}')
+        )
+        requester = AsyncFeatureRequesterImpl(config, transport)
+
+        (data, headers) = await requester.get_all_data_with_headers()
+
+        assert data == {FEATURES: {}, SEGMENTS: {}}
+        assert headers.get('X-LD-EnvID') == 'env-abc-123'
 
     @pytest.mark.asyncio
     async def test_etag_and_data_stored_after_successful_response(self):
@@ -726,3 +741,41 @@ class TestAsyncPollingUpdateProcessor:
 
         assert ready.is_set()
         assert store.initialized
+
+    @pytest.mark.asyncio
+    async def test_records_environment_id_from_polling_headers(self):
+        store = MockAsyncFeatureStore()
+        config = make_config()
+        sink = AsyncDataSourceUpdateSinkImpl(store, Listeners(), Listeners())
+        config._data_source_update_sink = sink
+
+        processor = make_processor(config=config, store=store)
+        processor._requester.get_all_data_with_headers = AsyncMock(
+            return_value=(SAMPLE_DATA, {'X-LD-EnvID': 'env-abc-123'})
+        )
+
+        await processor._fetch_and_store()
+
+        assert sink.environment_id == 'env-abc-123'
+
+    @pytest.mark.asyncio
+    async def test_environment_id_is_none_when_requester_provides_no_headers(self):
+        # The spec has no get_all_data_with_headers, so the processor falls
+        # back to get_all_data and gets no headers.
+        requester = MagicMock(spec=['get_all_data', 'close'])
+        requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        requester.close = AsyncMock()
+
+        store = MockAsyncFeatureStore()
+        ready = asyncio.Event()
+        config = make_config()
+        sink = AsyncDataSourceUpdateSinkImpl(store, Listeners(), Listeners())
+        config._data_source_update_sink = sink
+
+        processor = make_processor(config=config, store=store, ready=ready, requester=requester)
+
+        await processor._fetch_and_store()
+
+        requester.get_all_data.assert_awaited_once()
+        assert ready.is_set()
+        assert sink.environment_id is None
