@@ -221,9 +221,6 @@ class Urllib3PollingRequester(Requester):
         data = json.loads(response.data.decode("UTF-8"))
         etag = headers.get("ETag")
 
-        if etag is not None:
-            self._etag = etag
-
         log.debug(
             "%s response status:[%d] ETag:[%s]",
             uri,
@@ -233,6 +230,9 @@ class Urllib3PollingRequester(Requester):
 
         changeset_result = polling_payload_to_changeset(data)
         if isinstance(changeset_result, _Success):
+            # Store the ETag from every accepted response. Clear it when the
+            # response has none, so that the next request does not send an old ETag.
+            self._etag = etag
             return _Success(value=(changeset_result.value, headers))
 
         return _Fail(
@@ -392,9 +392,6 @@ class Urllib3FDv1PollingRequester(Requester):
         data = json.loads(response.data.decode("UTF-8"))
         etag = headers.get("ETag")
 
-        if etag is not None:
-            self._etag = etag
-
         log.debug(
             "%s response status:[%d] ETag:[%s]",
             uri,
@@ -404,6 +401,9 @@ class Urllib3FDv1PollingRequester(Requester):
 
         changeset_result = fdv1_polling_payload_to_changeset(data)
         if isinstance(changeset_result, _Success):
+            # Store the ETag from every accepted response. Clear it when the
+            # response has none, so that the next request does not send an old ETag.
+            self._etag = etag
             return _Success(value=(changeset_result.value, headers))
 
         return _Fail(

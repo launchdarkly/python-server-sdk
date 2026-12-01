@@ -227,9 +227,6 @@ class AiohttpPollingRequester(AsyncRequester):
         data = json.loads(response.body)
         etag = headers.get("ETag")
 
-        if etag is not None:
-            self._etag = etag
-
         log.debug(
             "%s response status:[%d] ETag:[%s]",
             uri,
@@ -239,6 +236,9 @@ class AiohttpPollingRequester(AsyncRequester):
 
         changeset_result = polling_payload_to_changeset(data)
         if isinstance(changeset_result, _Success):
+            # Store the ETag from every accepted response. Clear it when the
+            # response has none, so that the next request does not send an old ETag.
+            self._etag = etag
             return _Success(value=(changeset_result.value, headers))
 
         return _Fail(
@@ -422,9 +422,6 @@ class AiohttpFDv1PollingRequester(AsyncRequester):
         data = json.loads(response.body)
         etag = headers.get("ETag")
 
-        if etag is not None:
-            self._etag = etag
-
         log.debug(
             "%s response status:[%d] ETag:[%s]",
             uri,
@@ -434,6 +431,9 @@ class AiohttpFDv1PollingRequester(AsyncRequester):
 
         changeset_result = fdv1_polling_payload_to_changeset(data)
         if isinstance(changeset_result, _Success):
+            # Store the ETag from every accepted response. Clear it when the
+            # response has none, so that the next request does not send an old ETag.
+            self._etag = etag
             return _Success(value=(changeset_result.value, headers))
 
         return _Fail(
