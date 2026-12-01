@@ -82,6 +82,8 @@ class AsyncPollingUpdateProcessor(AsyncUpdateProcessor):
         Externally provided feature requesters are not required to surface
         response headers, so fall back to the data-only method.
         """
+        # TODO(v10): Unify this method with the sync version in polling.py.
+        #
         # Look up the method on the class, not on the instance. On Python 3.10
         # and 3.11, isinstance with a runtime_checkable Protocol uses hasattr.
         # Every mock instance passes that check.
