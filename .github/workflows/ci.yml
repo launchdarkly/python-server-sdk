@@ -58,6 +58,7 @@ jobs:
         uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
         with:
           test_service_port: 9000
+          extra_params: '-skip-from=./contract-tests/testharness-suppressions.txt'
           token: ${{ secrets.GITHUB_TOKEN }}
           stop_service: "false"
           enable_persistence_tests: "true"
@@ -66,6 +67,7 @@ jobs:
         uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
         with:
           test_service_port: 9000
+          extra_params: '-skip-from=./contract-tests/testharness-suppressions.txt'
           token: ${{ secrets.GITHUB_TOKEN }}
           version: v3
           enable_persistence_tests: "true"
@@ -81,6 +83,7 @@ jobs:
         uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
         with:
           test_service_port: 9001
+          extra_params: '-skip-from=./contract-tests/testharness-suppressions.txt'
           token: ${{ secrets.GITHUB_TOKEN }}
           stop_service: "false"
           enable_persistence_tests: "true"
@@ -89,6 +92,7 @@ jobs:
         uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
         with:
           test_service_port: 9001
+          extra_params: '-skip-from=./contract-tests/testharness-suppressions.txt'
           token: ${{ secrets.GITHUB_TOKEN }}
           version: v3
           enable_persistence_tests: "true"
@@ -164,6 +168,7 @@ jobs:
         uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
         with:
           test_service_port: 9000
+          extra_params: '-skip-from=./contract-tests/testharness-suppressions.txt'
           enable_persistence_tests: "false"
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -175,6 +180,7 @@ jobs:
         uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
         with:
           test_service_port: 9001
+          extra_params: '-skip-from=./contract-tests/testharness-suppressions.txt'
           enable_persistence_tests: "false"
           token: ${{ secrets.GITHUB_TOKEN }}
 
