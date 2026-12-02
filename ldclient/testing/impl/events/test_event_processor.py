@@ -539,6 +539,19 @@ def test_nontracked_events_are_summarized():
         }
 
 
+@pytest.mark.parametrize("value", [float('nan'), float('inf'), float('-inf')])
+def test_non_finite_custom_data_does_not_invalidate_batch(value):
+    with DefaultTestProcessor() as ep:
+        ep.send_event(EventInputCustom(timestamp, context, 'invalid', {'nested': [value]}, None))
+        ep.send_event(EventInputCustom(timestamp, context, 'valid', {'nested': [1.5]}, None))
+
+        output = flush_and_get_events(ep)
+        json.dumps(output, allow_nan=False)
+        custom_events = [event for event in output if event['kind'] == 'custom']
+        assert [event['key'] for event in custom_events] == ['valid']
+        assert custom_events[0]['data'] == {'nested': [1.5]}
+
+
 def test_custom_event_is_queued_with_user():
     with DefaultTestProcessor() as ep:
         e = EventInputCustom(timestamp, context, 'eventkey', {'thing': 'stuff '}, 1.5)

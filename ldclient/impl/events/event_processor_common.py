@@ -5,6 +5,7 @@ These classes contain no I/O and are used by both the sync (event_processor.py)
 and async (async_event_processor.py) implementations.
 """
 
+import json
 from calendar import timegm
 from collections import namedtuple
 from email.utils import parsedate
@@ -97,7 +98,11 @@ class EventOutputFormatter:
         )
 
     def make_output_events(self, events: List[Any], summary: EventSummary):
-        events_out = [self.make_output_event(e) for e in events]
+        events_out = []
+        for e in events:
+            event_out = self.make_output_event(e)
+            if event_out is not None:
+                events_out.append(event_out)
         if not summary.is_empty():
             events_out.append(self.make_summary_event(summary))
         return events_out
@@ -131,6 +136,11 @@ class EventOutputFormatter:
                 'context': self._process_context(e.context, True),
             }
             if e.data is not None:
+                try:
+                    json.dumps(e.data, allow_nan=False)
+                except (TypeError, ValueError):
+                    log.warning('Custom event "%s" has invalid JSON data and will not be sent', e.key)
+                    return None
                 out['data'] = e.data
             if e.metric_value is not None:
                 out['metricValue'] = e.metric_value

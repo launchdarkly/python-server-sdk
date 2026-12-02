@@ -153,6 +153,20 @@ async def test_individual_feature_event_is_queued_with_index_event():
         assert output[2]['kind'] == 'summary'
 
 
+@pytest.mark.parametrize("value", [float('nan'), float('inf'), float('-inf')])
+async def test_non_finite_custom_data_does_not_invalidate_batch(value):
+    mock_http = MockAioHttp()
+    async with make_processor(mock_http) as ep:
+        ep.send_event(EventInputCustom(timestamp, context, 'invalid', {'nested': [value]}, None))
+        ep.send_event(EventInputCustom(timestamp, context, 'valid', {'nested': [1.5]}, None))
+
+        output = await flush_and_get_events(ep, mock_http)
+        json.dumps(output, allow_nan=False)
+        custom_events = [event for event in output if event['kind'] == 'custom']
+        assert [event['key'] for event in custom_events] == ['valid']
+        assert custom_events[0]['data'] == {'nested': [1.5]}
+
+
 async def test_custom_event_is_queued():
     mock_http = MockAioHttp()
     async with make_processor(mock_http) as ep:
