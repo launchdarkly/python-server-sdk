@@ -10,6 +10,7 @@ import pytest
 from ldclient.async_client import AsyncLDClient
 from ldclient.async_config import AsyncConfig, AsyncDataSystemConfig
 from ldclient.client import Context
+from ldclient.hook import EvaluationSeriesContext, Hook, Metadata
 from ldclient.impl.datasource.async_polling import (
     AsyncPollingDataSourceBuilder
 )
@@ -19,11 +20,13 @@ from ldclient.impl.datasource.async_streaming import (
 from ldclient.testing.http_util import (
     BasicResponse,
     CauseNetworkError,
+    JsonResponse,
     SequentialHandler,
     start_server
 )
 from ldclient.testing.test_ldclient_end_to_end import (
     always_true_flag,
+    fdv2_events,
     poll_response,
     sdk_key,
     stream_response
@@ -32,13 +35,14 @@ from ldclient.testing.test_ldclient_end_to_end import (
 user = Context.from_dict({'key': 'userkey', 'kind': 'user'})
 
 
-def make_config(uri, synchronizer):
+def make_config(uri, synchronizer, **kwargs):
     return AsyncConfig(
         sdk_key,
         base_uri=uri,
         stream_uri=uri,
         send_events=False,
         data_system=AsyncDataSystemConfig(synchronizers=[synchronizer]),
+        **kwargs,
     )
 
 
@@ -118,3 +122,50 @@ async def test_async_client_retries_poll_after_network_error(monkeypatch):
         async with AsyncLDClient(make_config(server.uri, builder)) as client:
             assert await client.is_initialized()
             assert await client.variation(always_true_flag['key'], user, False) is True
+
+
+class CapturingHook(Hook):
+    def __init__(self):
+        self.contexts = []
+
+    @property
+    def metadata(self) -> Metadata:
+        return Metadata(name='capturing-hook')
+
+    def before_evaluation(self, series_context: EvaluationSeriesContext, data: dict) -> dict:
+        self.contexts.append(series_context)
+        return data
+
+    def after_evaluation(self, series_context: EvaluationSeriesContext, data: dict, detail) -> dict:
+        return data
+
+
+@pytest.mark.asyncio
+async def test_hooks_receive_environment_id_in_streaming_mode():
+    hook = CapturingHook()
+    with start_server() as server:
+        with stream_response([always_true_flag], headers={'X-LD-EnvID': 'env-abc-123'}) as stream:
+            server.for_path('/sdk/stream', stream)
+            config = make_config(server.uri, AsyncStreamingDataSourceBuilder(), hooks=[hook])
+
+            async with AsyncLDClient(config) as client:
+                assert await client.is_initialized()
+                await client.variation(always_true_flag['key'], user, False)
+
+                assert len(hook.contexts) == 1
+                assert hook.contexts[0].environment_id == 'env-abc-123'
+
+
+@pytest.mark.asyncio
+async def test_hooks_receive_environment_id_in_polling_mode():
+    hook = CapturingHook()
+    with start_server() as server:
+        server.for_path('/sdk/poll', JsonResponse({'events': fdv2_events([always_true_flag])}, headers={'X-LD-EnvID': 'env-abc-123'}))
+        config = make_config(server.uri, AsyncPollingDataSourceBuilder(), hooks=[hook])
+
+        async with AsyncLDClient(config) as client:
+            assert await client.is_initialized()
+            await client.variation(always_true_flag['key'], user, False)
+
+            assert len(hook.contexts) == 1
+            assert hook.contexts[0].environment_id == 'env-abc-123'

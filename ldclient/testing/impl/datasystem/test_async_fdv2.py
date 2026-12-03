@@ -17,7 +17,12 @@ from ldclient.impl.datasystem.async_fdv2 import (
     AsyncFDv2,
     _AsyncFeatureStoreClientWrapper
 )
-from ldclient.impl.util import _LD_FD_FALLBACK_HEADER, _Fail, _Success
+from ldclient.impl.util import (
+    _LD_ENVID_HEADER,
+    _LD_FD_FALLBACK_HEADER,
+    _Fail,
+    _Success
+)
 from ldclient.integrations.test_data import TestData
 from ldclient.interfaces import (
     AsyncFeatureStore,
@@ -165,6 +170,74 @@ def _make_valid_update() -> Update:
     selector = Selector(state="p:test:1", version=1)
     change_set = builder.finish(selector)
     return Update(state=DataSourceState.VALID, change_set=change_set)
+
+
+@pytest.mark.asyncio
+async def test_environment_id_from_initializer_basis():
+    builder = ChangeSetBuilder()
+    builder.start(IntentCode.TRANSFER_FULL)
+    change_set = builder.finish(Selector(state="initializer-state", version=1))
+    initializer = MockAsyncInitializer(
+        _Success(value=Basis(change_set=change_set, persist=True, environment_id="env-from-initializer")),
+    )
+    data_system = AsyncFDv2(AsyncConfig(sdk_key="dummy"), AsyncDataSystemConfig(
+        initializers=[MockAsyncInitializerBuilder(initializer)],
+    ))
+    assert data_system.environment_id is None
+
+    ready = asyncio.Event()
+    data_system.start(ready)
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=1)
+        assert data_system.environment_id == "env-from-initializer"
+    finally:
+        await data_system.stop()
+
+
+@pytest.mark.asyncio
+async def test_environment_id_is_not_recorded_from_initializer_error_headers():
+    initializer = MockAsyncInitializer(
+        _Fail(error="boom", exception=None, headers={_LD_ENVID_HEADER: 'env-from-error'}),
+    )
+    data_system = AsyncFDv2(AsyncConfig(sdk_key="dummy"), AsyncDataSystemConfig(
+        initializers=[MockAsyncInitializerBuilder(initializer)],
+    ))
+
+    ready = asyncio.Event()
+    data_system.start(ready)
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=1)
+        assert data_system.environment_id is None
+    finally:
+        await data_system.stop()
+
+
+@pytest.mark.asyncio
+async def test_environment_id_is_recorded_only_from_valid_updates():
+    synchronizer = MockAsyncSynchronizer([
+        Update(state=DataSourceState.VALID, environment_id="env-from-sync"),
+        # A later VALID update without an environment ID keeps the known one.
+        Update(state=DataSourceState.VALID, environment_id=None),
+        Update(state=DataSourceState.VALID, environment_id=""),
+        Update(state=DataSourceState.INTERRUPTED, environment_id="env-from-interrupted"),
+    ])
+    data_system = AsyncFDv2(AsyncConfig(sdk_key="dummy"), AsyncDataSystemConfig(
+        synchronizers=[MockAsyncSynchronizerBuilder(synchronizer)],
+    ))
+    interrupted = asyncio.Event()
+
+    def on_status(status: DataSourceStatus):
+        if status.state == DataSourceState.INTERRUPTED:
+            interrupted.set()
+
+    data_system.data_source_status_provider.add_listener(on_status)
+
+    data_system.start(asyncio.Event())
+    try:
+        await asyncio.wait_for(interrupted.wait(), timeout=1)
+        assert data_system.environment_id == "env-from-sync"
+    finally:
+        await data_system.stop()
 
 
 @pytest.mark.asyncio
