@@ -18,6 +18,8 @@ from ldclient.impl.datasource.async_feature_requester import (
     AsyncFeatureRequesterImpl
 )
 from ldclient.impl.datasource.async_polling import AsyncPollingUpdateProcessor
+from ldclient.impl.datasource.async_status import AsyncDataSourceUpdateSinkImpl
+from ldclient.impl.listeners import Listeners
 from ldclient.impl.retry import (
     POLLING_RESET_SUCCESSES,
     AfterConsecutiveSuccesses,
@@ -83,8 +85,9 @@ def make_processor(config=None, store=None, ready=None, requester=None, retry_st
     if ready is None:
         ready = asyncio.Event()
     if requester is None:
-        requester = MagicMock()
-        requester.close = AsyncMock()
+        # The spec gives the mock the real requester class, so the processor
+        # sees get_all_data_with_headers and calls it.
+        requester = MagicMock(spec=AsyncFeatureRequesterImpl)
     return AsyncPollingUpdateProcessor(
         config=config,
         requester=requester,
@@ -136,6 +139,19 @@ class TestAsyncFeatureRequesterImpl:
         # The cached etag is sent as If-None-Match
         headers = transport.request.call_args.kwargs['headers']
         assert headers['If-None-Match'] == '"abc"'
+
+    @pytest.mark.asyncio
+    async def test_get_all_data_with_headers_returns_response_headers(self):
+        config = make_config()
+        transport = make_transport(
+            TransportResponse(200, {'X-LD-EnvID': 'env-abc-123'}, '{"flags": {}, "segments": {}}')
+        )
+        requester = AsyncFeatureRequesterImpl(config, transport)
+
+        (data, headers) = await requester.get_all_data_with_headers()
+
+        assert data == {FEATURES: {}, SEGMENTS: {}}
+        assert headers.get('X-LD-EnvID') == 'env-abc-123'
 
     @pytest.mark.asyncio
     async def test_etag_and_data_stored_after_successful_response(self):
@@ -202,7 +218,7 @@ class TestAsyncPollingUpdateProcessor:
         config = make_config()
         processor = make_processor(config=config, store=store, ready=ready)
 
-        processor._requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        processor._requester.get_all_data_with_headers = AsyncMock(return_value=(SAMPLE_DATA, {}))
 
         processor.start()
         await asyncio.wait_for(ready.wait(), timeout=2.0)
@@ -226,7 +242,7 @@ class TestAsyncPollingUpdateProcessor:
         processor = make_processor(config=config, store=store, ready=ready, retry_state=fast_retry_state())
 
         mock_requester = AsyncMock(side_effect=UnsuccessfulResponseException(401))
-        processor._requester.get_all_data = mock_requester
+        processor._requester.get_all_data_with_headers = mock_requester
 
         processor.start()
         await asyncio.sleep(0.1)
@@ -246,7 +262,7 @@ class TestAsyncPollingUpdateProcessor:
 
         retry = fast_retry_state()
         processor = make_processor(retry_state=retry)
-        processor._requester.get_all_data = AsyncMock(side_effect=UnsuccessfulResponseException(401))
+        processor._requester.get_all_data_with_headers = AsyncMock(side_effect=UnsuccessfulResponseException(401))
 
         processor.start()
         await asyncio.sleep(0.05)
@@ -267,11 +283,11 @@ class TestAsyncPollingUpdateProcessor:
             retry = for_polling(30)
             processor = make_processor(config=config, store=store, ready=ready, retry_state=retry)
 
-            processor._requester.get_all_data = AsyncMock(side_effect=UnsuccessfulResponseException(401))
+            processor._requester.get_all_data_with_headers = AsyncMock(side_effect=UnsuccessfulResponseException(401))
             await processor._fetch_and_store()
             assert retry.next_delay == 5 * 60
 
-            processor._requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+            processor._requester.get_all_data_with_headers = AsyncMock(return_value=(SAMPLE_DATA, {}))
             await processor._fetch_and_store()
             assert retry.next_delay == 30
             assert retry._extended, "one success restores the cadence but does not reset"
@@ -292,14 +308,14 @@ class TestAsyncPollingUpdateProcessor:
 
         call_count = 0
 
-        async def get_all_data():
+        async def get_all_data_with_headers():
             nonlocal call_count
             call_count += 1
             if call_count < 3:
                 raise UnsuccessfulResponseException(500)
-            return SAMPLE_DATA
+            return (SAMPLE_DATA, {})
 
-        processor._requester.get_all_data = get_all_data
+        processor._requester.get_all_data_with_headers = get_all_data_with_headers
 
         processor.start()
         await asyncio.wait_for(ready.wait(), timeout=2.0)
@@ -322,14 +338,14 @@ class TestAsyncPollingUpdateProcessor:
 
         call_count = 0
 
-        async def get_all_data():
+        async def get_all_data_with_headers():
             nonlocal call_count
             call_count += 1
             if call_count < 3:
                 raise RuntimeError("transient error")
-            return SAMPLE_DATA
+            return (SAMPLE_DATA, {})
 
-        processor._requester.get_all_data = get_all_data
+        processor._requester.get_all_data_with_headers = get_all_data_with_headers
 
         processor.start()
 
@@ -357,10 +373,10 @@ class TestAsyncPollingUpdateProcessor:
         config = make_config()
         processor = make_processor(config=config, store=store, ready=ready)
 
-        async def get_all_data():
+        async def get_all_data_with_headers():
             raise RuntimeError("transient error")
 
-        processor._requester.get_all_data = get_all_data
+        processor._requester.get_all_data_with_headers = get_all_data_with_headers
 
         processor.start()
         # Let several polls run; all raise. A transient error must not release
@@ -390,7 +406,7 @@ class TestAsyncPollingUpdateProcessor:
         certificate failure included. Only an HTTP status can do that."""
         retry = for_polling(30)
         processor = make_processor(retry_state=retry)
-        processor._requester.get_all_data = AsyncMock(side_effect=error)
+        processor._requester.get_all_data_with_headers = AsyncMock(side_effect=error)
 
         await processor._fetch_and_store()
         assert retry.next_delay == 30
@@ -405,7 +421,7 @@ class TestAsyncPollingUpdateProcessor:
         with no_retry_jitter():
             retry = for_polling(30)
             processor = make_processor(retry_state=retry)
-            processor._requester.get_all_data = AsyncMock(side_effect=UnsuccessfulResponseException(401))
+            processor._requester.get_all_data_with_headers = AsyncMock(side_effect=UnsuccessfulResponseException(401))
 
             await processor._fetch_and_store()
             await processor._fetch_and_store()
@@ -425,7 +441,7 @@ class TestAsyncPollingUpdateProcessor:
         with no_retry_jitter():
             retry = for_polling(30)
             processor = make_processor(retry_state=retry)
-            processor._requester.get_all_data = AsyncMock(side_effect=ConnectionResetError(104, "reset by peer"))
+            processor._requester.get_all_data_with_headers = AsyncMock(side_effect=ConnectionResetError(104, "reset by peer"))
 
             await processor._fetch_and_store()
 
@@ -461,8 +477,8 @@ class TestAsyncPollingUpdateProcessor:
         async def close():
             order.append('transport_closed')
 
-        requester = MagicMock()
-        requester.get_all_data = slow_poll
+        requester = MagicMock(spec=AsyncFeatureRequesterImpl)
+        requester.get_all_data_with_headers = slow_poll
         requester.close = close
 
         processor = make_processor(requester=requester)
@@ -480,7 +496,7 @@ class TestAsyncPollingUpdateProcessor:
         task is waiting between polls."""
         retry = fast_retry_state(ONE_HOUR)
         processor = make_processor(retry_state=retry)
-        processor._requester.get_all_data = AsyncMock(
+        processor._requester.get_all_data_with_headers = AsyncMock(
             side_effect=UnsuccessfulResponseException(401)
         )
 
@@ -511,7 +527,7 @@ class TestAsyncPollingUpdateProcessor:
             poll_count += 1
             await asyncio.sleep(60)  # Would block indefinitely without cancel
 
-        processor._requester.get_all_data = slow_poll
+        processor._requester.get_all_data_with_headers = slow_poll
 
         processor.start()
         await asyncio.sleep(0.05)  # Let the task start
@@ -538,7 +554,7 @@ class TestAsyncPollingUpdateProcessor:
         processor = make_processor(config=config, store=store, ready=ready, retry_state=fast_retry_state())
         processor._data_source_update_sink = sink
 
-        processor._requester.get_all_data = AsyncMock(
+        processor._requester.get_all_data_with_headers = AsyncMock(
             side_effect=UnsuccessfulResponseException(403)
         )
 
@@ -566,7 +582,7 @@ class TestAsyncPollingUpdateProcessor:
 
         processor = make_processor(config=config)
         processor._data_source_update_sink = sink
-        processor._requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        processor._requester.get_all_data_with_headers = AsyncMock(return_value=(SAMPLE_DATA, {}))
 
         processor.start()
         await processor.stop()
@@ -590,7 +606,7 @@ class TestAsyncPollingUpdateProcessor:
         config._data_source_update_sink = AsyncDataSourceUpdateSinkImpl(store, listeners, Listeners())
 
         processor = make_processor(config=config, store=store)
-        processor._requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        processor._requester.get_all_data_with_headers = AsyncMock(return_value=(SAMPLE_DATA, {}))
 
         await processor.stop()
         await processor._fetch_and_store()
@@ -619,7 +635,7 @@ class TestAsyncPollingUpdateProcessor:
         config._data_source_update_sink = AsyncDataSourceUpdateSinkImpl(store, listeners, Listeners())
 
         processor = make_processor(config=config, store=store, ready=ready)
-        processor._requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        processor._requester.get_all_data_with_headers = AsyncMock(return_value=(SAMPLE_DATA, {}))
 
         processor.start()
         await asyncio.wait_for(ready.wait(), timeout=2.0)
@@ -651,7 +667,7 @@ class TestAsyncPollingUpdateProcessor:
         processor = make_processor(config=config, store=store, ready=ready)
         processor._data_source_update_sink = sink
 
-        processor._requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        processor._requester.get_all_data_with_headers = AsyncMock(return_value=(SAMPLE_DATA, {}))
 
         processor.start()
         await asyncio.wait_for(ready.wait(), timeout=2.0)
@@ -672,7 +688,7 @@ class TestAsyncPollingUpdateProcessor:
         mock_interval.__get__ = MagicMock(return_value=0)
 
         processor = make_processor()
-        processor._requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        processor._requester.get_all_data_with_headers = AsyncMock(return_value=(SAMPLE_DATA, {}))
 
         processor.start()
         task = processor._task
@@ -687,7 +703,7 @@ class TestAsyncPollingUpdateProcessor:
         # If the caller of stop() is cancelled while it waits for the poll to
         # finish, the owned transport must still be closed (the close is in a
         # finally), rather than leaking.
-        requester = MagicMock()
+        requester = MagicMock(spec=AsyncFeatureRequesterImpl)
         requester.close = AsyncMock()
         processor = make_processor(requester=requester)
 
@@ -707,3 +723,59 @@ class TestAsyncPollingUpdateProcessor:
             await stop_task
 
         requester.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_mock_requester_with_only_get_all_data_initializes(self):
+        # On Python 3.10 and 3.11, every mock passed the runtime_checkable
+        # isinstance check. The processor then called a method that the test
+        # did not configure, and the store never initialized.
+        requester = MagicMock()
+        requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        requester.close = AsyncMock()
+
+        store = MockAsyncFeatureStore()
+        ready = asyncio.Event()
+        processor = make_processor(store=store, ready=ready, requester=requester)
+
+        await processor._fetch_and_store()
+
+        assert ready.is_set()
+        assert store.initialized
+
+    @pytest.mark.asyncio
+    async def test_records_environment_id_from_polling_headers(self):
+        store = MockAsyncFeatureStore()
+        config = make_config()
+        sink = AsyncDataSourceUpdateSinkImpl(store, Listeners(), Listeners())
+        config._data_source_update_sink = sink
+
+        processor = make_processor(config=config, store=store)
+        processor._requester.get_all_data_with_headers = AsyncMock(
+            return_value=(SAMPLE_DATA, {'X-LD-EnvID': 'env-abc-123'})
+        )
+
+        await processor._fetch_and_store()
+
+        assert sink.environment_id == 'env-abc-123'
+
+    @pytest.mark.asyncio
+    async def test_environment_id_is_none_when_requester_provides_no_headers(self):
+        # The spec has no get_all_data_with_headers, so the processor falls
+        # back to get_all_data and gets no headers.
+        requester = MagicMock(spec=['get_all_data', 'close'])
+        requester.get_all_data = AsyncMock(return_value=SAMPLE_DATA)
+        requester.close = AsyncMock()
+
+        store = MockAsyncFeatureStore()
+        ready = asyncio.Event()
+        config = make_config()
+        sink = AsyncDataSourceUpdateSinkImpl(store, Listeners(), Listeners())
+        config._data_source_update_sink = sink
+
+        processor = make_processor(config=config, store=store, ready=ready, requester=requester)
+
+        await processor._fetch_and_store()
+
+        requester.get_all_data.assert_awaited_once()
+        assert ready.is_set()
+        assert sink.environment_id is None

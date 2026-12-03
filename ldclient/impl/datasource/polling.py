@@ -6,7 +6,7 @@ Default implementation of the polling component.
 
 import time
 from threading import Event
-from typing import Any, Mapping, Optional, Protocol, Tuple, runtime_checkable
+from typing import Any, Mapping, Optional, Protocol, Tuple, cast
 
 from ldclient.config import Config
 from ldclient.impl.datasource.datasource_common import (
@@ -36,7 +36,6 @@ from ldclient.interfaces import (
 )
 
 
-@runtime_checkable
 class _FeatureRequesterWithHeaders(Protocol):
     def get_all_data_with_headers(self) -> Tuple[Any, Optional[Mapping[str, str]]]:
         ...
@@ -120,7 +119,10 @@ class PollingUpdateProcessor(UpdateProcessor):
         Externally provided feature requesters are not required to surface
         response headers, so fall back to the data-only method.
         """
-        if isinstance(self._requester, _FeatureRequesterWithHeaders):
-            return self._requester.get_all_data_with_headers()
+        # Look up the method on the class, not on the instance. On Python 3.10
+        # and 3.11, isinstance with a runtime_checkable Protocol uses hasattr.
+        # Every mock instance passes that check.
+        if hasattr(self._requester.__class__, 'get_all_data_with_headers'):
+            return cast(_FeatureRequesterWithHeaders, self._requester).get_all_data_with_headers()
 
         return (self._requester.get_all_data(), None)

@@ -6,7 +6,8 @@ from typing import Any, AsyncGenerator, Dict, List, Mapping, Optional
 
 import pytest
 
-from ldclient.async_config import AsyncConfig
+from ldclient.async_config import AsyncConfig, AsyncDataSystemConfig
+from ldclient.async_feature_store import AsyncInMemoryFeatureStore
 from ldclient.config import (
     DataSourceBuilder,
     DataSourceBuilderConfig,
@@ -17,7 +18,12 @@ from ldclient.impl.datasystem.async_fdv2 import (
     AsyncFDv2,
     _AsyncFeatureStoreClientWrapper
 )
-from ldclient.impl.util import _LD_FD_FALLBACK_HEADER, _Fail, _Success
+from ldclient.impl.util import (
+    _LD_ENVID_HEADER,
+    _LD_FD_FALLBACK_HEADER,
+    _Fail,
+    _Success
+)
 from ldclient.integrations.test_datav2 import TestDataV2
 from ldclient.interfaces import (
     AsyncFeatureStore,
@@ -97,6 +103,58 @@ class MockAsyncInitializerBuilder(DataSourceBuilder):
         return self._init
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_flag", [False, True])
+async def test_selectorless_initializer_signals_ready_after_exhaustion(with_flag):
+    ready = asyncio.Event()
+    failed_poll_called = asyncio.Event()
+    builder = ChangeSetBuilder()
+    builder.start(IntentCode.TRANSFER_FULL)
+    if with_flag:
+        builder.add_put(ObjectKind.FLAG, "flag", 1, {"key": "flag", "version": 1})
+    basis = Basis(builder.finish(Selector.no_selector()), False, None)
+    poll = MockAsyncInitializer(_Success(value=basis))
+
+    class FailingPoll(MockAsyncInitializer):
+        async def fetch(self, ss):
+            assert not ready.is_set()
+            failed_poll_called.set()
+            return await super().fetch(ss)
+
+    failed_poll = FailingPoll(_Fail(error="poll failed", exception=None))
+    synchronizer = MockAsyncSynchronizer()
+    data_system = AsyncFDv2(AsyncConfig(sdk_key="dummy"), DataSystemConfig(
+        initializers=[MockAsyncInitializerBuilder(poll), MockAsyncInitializerBuilder(failed_poll)],
+        synchronizers=[MockAsyncSynchronizerBuilder(synchronizer)],
+    ))
+    data_system.start(ready)
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=1)
+        assert failed_poll_called.is_set()
+        assert await data_system._store.is_ready()
+    finally:
+        await data_system.stop()
+
+
+@pytest.mark.asyncio
+async def test_initializer_exhaustion_does_not_signal_ready_from_persistent_data():
+    persistent_store = AsyncInMemoryFeatureStore()
+    await persistent_store.init({FEATURES: {}})
+    failed_poll = MockAsyncInitializer(_Fail(error="poll failed", exception=None))
+    data_system = AsyncFDv2(AsyncConfig(sdk_key="dummy"), AsyncDataSystemConfig(
+        initializers=[MockAsyncInitializerBuilder(failed_poll)],
+        data_store=persistent_store,
+    ))
+    ready = asyncio.Event()
+    try:
+        await data_system._run_initializers(ready)
+        assert await data_system._store.is_ready()
+        assert not data_system._store.is_memory_initialized()
+        assert not ready.is_set()
+    finally:
+        await data_system.stop()
+
+
 def _make_valid_basis() -> Basis:
     builder = ChangeSetBuilder()
     builder.start(IntentCode.TRANSFER_FULL)
@@ -116,6 +174,74 @@ def _make_valid_update() -> Update:
 
 
 @pytest.mark.asyncio
+async def test_environment_id_from_initializer_basis():
+    builder = ChangeSetBuilder()
+    builder.start(IntentCode.TRANSFER_FULL)
+    change_set = builder.finish(Selector(state="initializer-state", version=1))
+    initializer = MockAsyncInitializer(
+        _Success(value=Basis(change_set=change_set, persist=True, environment_id="env-from-initializer")),
+    )
+    data_system = AsyncFDv2(AsyncConfig(sdk_key="dummy"), AsyncDataSystemConfig(
+        initializers=[MockAsyncInitializerBuilder(initializer)],
+    ))
+    assert data_system.environment_id is None
+
+    ready = asyncio.Event()
+    data_system.start(ready)
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=1)
+        assert data_system.environment_id == "env-from-initializer"
+    finally:
+        await data_system.stop()
+
+
+@pytest.mark.asyncio
+async def test_environment_id_is_not_recorded_from_initializer_error_headers():
+    initializer = MockAsyncInitializer(
+        _Fail(error="boom", exception=None, headers={_LD_ENVID_HEADER: 'env-from-error'}),
+    )
+    data_system = AsyncFDv2(AsyncConfig(sdk_key="dummy"), AsyncDataSystemConfig(
+        initializers=[MockAsyncInitializerBuilder(initializer)],
+    ))
+
+    ready = asyncio.Event()
+    data_system.start(ready)
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=1)
+        assert data_system.environment_id is None
+    finally:
+        await data_system.stop()
+
+
+@pytest.mark.asyncio
+async def test_environment_id_is_recorded_only_from_valid_updates():
+    synchronizer = MockAsyncSynchronizer([
+        Update(state=DataSourceState.VALID, environment_id="env-from-sync"),
+        # A later VALID update without an environment ID keeps the known one.
+        Update(state=DataSourceState.VALID, environment_id=None),
+        Update(state=DataSourceState.VALID, environment_id=""),
+        Update(state=DataSourceState.INTERRUPTED, environment_id="env-from-interrupted"),
+    ])
+    data_system = AsyncFDv2(AsyncConfig(sdk_key="dummy"), AsyncDataSystemConfig(
+        synchronizers=[MockAsyncSynchronizerBuilder(synchronizer)],
+    ))
+    interrupted = asyncio.Event()
+
+    def on_status(status: DataSourceStatus):
+        if status.state == DataSourceState.INTERRUPTED:
+            interrupted.set()
+
+    data_system.data_source_status_provider.add_listener(on_status)
+
+    data_system.start(asyncio.Event())
+    try:
+        await asyncio.wait_for(interrupted.wait(), timeout=1)
+        assert data_system.environment_id == "env-from-sync"
+    finally:
+        await data_system.stop()
+
+
+@pytest.mark.asyncio
 async def test_async_fdv2_basic_start_stop():
     td = TestDataV2.data_source()
     data_system_config = DataSystemConfig(
@@ -131,6 +257,25 @@ async def test_async_fdv2_basic_start_stop():
     assert ready_event.is_set()
 
     await fdv2.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("synchronizer_count", [1, 2])
+async def test_async_fdv2_stop_reports_off_without_a_synchronizer_failure_warning(caplog, synchronizer_count):
+    td = TestDataV2.data_source()
+    fdv2 = AsyncFDv2(
+        AsyncConfig(sdk_key="dummy"),
+        DataSystemConfig(initializers=None, synchronizers=[td.async_builder] * synchronizer_count),
+    )
+    ready_event = asyncio.Event()
+    fdv2.start(ready_event)
+    await asyncio.wait_for(ready_event.wait(), timeout=2)
+
+    await fdv2.stop()
+
+    assert fdv2.data_source_status_provider.status.state == DataSourceState.OFF
+    # Stop ends the synchronizer. That is not a failure, so it is not reported.
+    assert not any(record.levelno >= logging.WARNING for record in caplog.records)
 
 
 @pytest.mark.asyncio

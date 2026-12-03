@@ -276,6 +276,8 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
             wrapper = _AsyncFeatureStoreClientWrapper(data_system_config.data_store, self._data_store_status_provider.update_status)
             self._store.with_async_persistence(wrapper, writable, self._data_store_status_provider)
 
+        self._environment_id: Optional[str] = None
+
         self._store_view = _AsyncReadOnlyStoreView(self._store)
 
         # Set only when an override source is configured. See the sync FDv2 for the roles of
@@ -393,8 +395,19 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
         # Wait for the coordinator's background work to complete
         await self._runner.stop_all(timeout=5.0)
 
+        # The data source stops here, whichever synchronizer was active.
+        self._data_source_status_provider.update_status(
+            DataSourceState.OFF, self._data_source_status_provider.status.error
+        )
+
         # Close the store
         await self._store.close()
+
+    def _record_environment_id(self, environment_id: Optional[str]):
+        if not isinstance(environment_id, str) or environment_id == '':
+            return
+
+        self._environment_id = environment_id
 
     def _close_override_source(self, failure_message: str) -> None:
         # A custom source can raise from close. That is logged and not raised, so the rest of
@@ -494,6 +507,7 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
 
                 basis = basis_result.value
                 log.info("Initialized via %s", initializer.name)
+                self._record_environment_id(basis.environment_id)
 
                 # Apply the basis to the store
                 await self._store.apply(basis.change_set, basis.persist)
@@ -514,6 +528,8 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                     return False
             except Exception as e:
                 log.error("Initializer failed with exception: %s", e)
+        if self._store.is_memory_initialized():
+            set_on_ready.set()
         return False
 
     async def _run_synchronizers(self, set_on_ready: AsyncEvent):
@@ -548,6 +564,10 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                     directive = await self._consume_synchronizer_results(
                         synchronizer, set_on_ready, current_index != 0
                     )
+
+                    # Stop ends the synchronizer. That is not a failure, so the directive is ignored.
+                    if self._stop_event.is_set():
+                        break
 
                     if directive == ConditionDirective.FDV1:
                         # Abandon all synchronizers and use only fdv1 fallback
@@ -664,6 +684,9 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                 if self._stop_event.is_set():
                     return ConditionDirective.FALLBACK
 
+                if update.state == DataSourceState.VALID:
+                    self._record_environment_id(update.environment_id)
+
                 # Handle the update
                 if update.change_set is not None:
                     await self._store.apply(update.change_set, True)
@@ -701,6 +724,11 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
         # For continuous synchronizers (streaming/polling), this is unexpected and indicates
         # the synchronizer can't provide more updates, so we should remove it and fall back
         return ConditionDirective.REMOVE
+
+    @property
+    def environment_id(self) -> Optional[str]:
+        """Get the environment ID reported by LaunchDarkly, if known."""
+        return self._environment_id
 
     @property
     def store(self) -> AsyncReadOnlyStore:

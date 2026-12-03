@@ -107,10 +107,12 @@ class PollingDataSource(Initializer, Synchronizer):
         occurs.
         """
         log.info("Starting PollingDataSourceV2 synchronizer")
-        self._interrupt_event.clear()
-        self._stop.clear()
+        # The flags are not cleared here. Stop can occur before sync starts, and sync then ends at once.
         while self._stop.is_set() is False:
             result = self._fetch(ss)
+            if self._stop.is_set():
+                # Stop can occur while the request is in progress. The result is not reported.
+                break
             decision = map_polling_result(result)
             yield decision.update
 
@@ -135,7 +137,10 @@ class PollingDataSource(Initializer, Synchronizer):
             return self._requester.fetch(ss.selector())
         except Exception as e:  # pylint: disable=broad-except
             msg = f"Error: Exception encountered when polling for flags. {e}"
-            log.warning(msg)
+            if self._stop.is_set():
+                log.debug(msg)
+            else:
+                log.warning(msg)
             return _Fail(error=msg, exception=e)
 
     def _poll(self, ss: SelectorStore) -> BasisResult:
@@ -144,7 +149,11 @@ class PollingDataSource(Initializer, Synchronizer):
             return polling_result_to_basis(result)
         except Exception as e:  # pylint: disable=broad-except
             msg = f"Error: Exception encountered when updating flags. {e}"
-            log.exception(msg)
+            if self._stop.is_set():
+                # The SDK is shutting down, so the error is not reported.
+                log.debug(msg)
+            else:
+                log.exception(msg)
 
             return _Fail(error=msg, exception=e)
 
@@ -212,9 +221,6 @@ class Urllib3PollingRequester(Requester):
         data = json.loads(response.data.decode("UTF-8"))
         etag = headers.get("ETag")
 
-        if etag is not None:
-            self._etag = etag
-
         log.debug(
             "%s response status:[%d] ETag:[%s]",
             uri,
@@ -224,6 +230,9 @@ class Urllib3PollingRequester(Requester):
 
         changeset_result = polling_payload_to_changeset(data)
         if isinstance(changeset_result, _Success):
+            # Store the ETag from every accepted response. Clear it when the
+            # response has none, so that the next request does not send an old ETag.
+            self._etag = etag
             return _Success(value=(changeset_result.value, headers))
 
         return _Fail(
@@ -383,9 +392,6 @@ class Urllib3FDv1PollingRequester(Requester):
         data = json.loads(response.data.decode("UTF-8"))
         etag = headers.get("ETag")
 
-        if etag is not None:
-            self._etag = etag
-
         log.debug(
             "%s response status:[%d] ETag:[%s]",
             uri,
@@ -395,6 +401,9 @@ class Urllib3FDv1PollingRequester(Requester):
 
         changeset_result = fdv1_polling_payload_to_changeset(data)
         if isinstance(changeset_result, _Success):
+            # Store the ETag from every accepted response. Clear it when the
+            # response has none, so that the next request does not send an old ETag.
+            self._etag = etag
             return _Success(value=(changeset_result.value, headers))
 
         return _Fail(
