@@ -691,6 +691,11 @@ class FDv2(_FDv2Base, DataSystem):
                 if update.state == DataSourceState.VALID and not set_on_ready.is_set():
                     set_on_ready.set()
 
+                # A listener can stop the data system while apply notifies it. Stop sets the
+                # status to OFF, so this update must not replace it.
+                if self._stop_event.is_set():
+                    return ConditionDirective.FALLBACK
+
                 # Update status
                 self._data_source_status_provider.update_status(update.state, update.error)
 
