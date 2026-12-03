@@ -3,10 +3,13 @@ import os
 import tempfile
 import threading
 import time
+from typing import List
 
 import pytest
 
+from ldclient.client import LDClient
 from ldclient.config import Config
+from ldclient.datasystem import custom
 from ldclient.impl.util import _Fail, _Success
 from ldclient.integrations import Files
 from ldclient.interfaces import (
@@ -545,4 +548,39 @@ def test_synchronizer_detects_file_changes_with_watchdog():
         sync_thread.join(timeout=2)
     finally:
         synchronizer.stop()
+        os.remove(path)
+
+
+@pytest.mark.parametrize("options", [
+    pytest.param({}, id='watchdog', marks=pytest.mark.skipif(not have_watchdog, reason="watchdog not installed")),
+    pytest.param({'force_polling': True, 'poll_interval': 0.1}, id='polling'),
+])
+def test_client_can_be_closed_from_a_flag_change_listener_on_reload(options):
+    path = make_temp_file(flag_only_json)
+    synchronizer = Files.new_data_source(paths=[path], **options)
+    config = Config('SDK_KEY', data_system=custom().synchronizers(synchronizer).build(), send_events=False)
+    client = LDClient(config)
+    try:
+        closed = threading.Event()
+        errors: List[Exception] = []
+
+        def listener(_):
+            if closed.is_set():
+                return
+            try:
+                client.close()
+            except Exception as e:
+                errors.append(e)
+            finally:
+                closed.set()
+
+        client.flag_tracker.add_listener(listener)
+        time.sleep(0.5)
+        replace_file(path, segment_only_json)
+
+        assert closed.wait(20), "Flag change listener was not called in time"
+        assert errors == []
+        assert client.data_source_status_provider.status.state == DataSourceState.OFF
+    finally:
+        client.close()
         os.remove(path)

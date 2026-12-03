@@ -3,6 +3,7 @@ Tests for the override layer, the overlay at the store read boundary, and the si
 snapshots and notifies flag change listeners.
 """
 import logging
+import threading
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -499,6 +500,67 @@ def test_sink_close_and_clear_clears_the_layer_and_ignores_later_snapshots():
     # A snapshot after closing changes nothing.
     f.sink.set_overrides({'flag1': flag('flag1')}, {})
     assert f.layer.is_empty is True
+    assert f.take_notified() == []
+
+
+def test_sink_listener_can_close_the_sink():
+    # A listener that closes the client closes the sink. The sink must not hold its lock while
+    # it notifies, or the close waits forever.
+    f = SinkFixture(FakeBaseStore())
+    f.sink.set_overrides({'flag1': flag('flag1')}, {})
+    f.take_notified()
+
+    def notify(key: str):
+        f.notified.append(key)
+        f.sink.close()
+
+    f.sink._notify = notify
+    worker = threading.Thread(target=lambda: f.sink.set_overrides({'flag1': flag('flag1', 2)}, {}), daemon=True)
+    worker.start()
+    worker.join(5)
+
+    assert not worker.is_alive(), "Closing the sink from a listener did not return"
+    assert f.take_notified() == ['flag1']
+    f.sink.set_overrides({'flag2': flag('flag2')}, {})
+    assert f.take_notified() == []
+
+
+def test_sink_close_does_not_wait_for_a_snapshot_in_progress():
+    # A listener can close the client on a thread that holds the store lock. A snapshot in
+    # progress on another thread can wait for that lock while it reads the base store. Close
+    # must not wait for the snapshot, or the two threads wait for each other.
+    class BlockingBaseStore(FakeBaseStore):
+        def __init__(self):
+            super().__init__(flags={'flag1': flag('flag1')})
+            self.reading = threading.Event()
+            self.release = threading.Event()
+
+        def all(self, kind, callback=lambda x: x):
+            self.reading.set()
+            self.release.wait(5)
+            return super().all(kind, callback)
+
+    base = BlockingBaseStore()
+    f = SinkFixture(base)
+    snapshot = threading.Thread(target=lambda: f.sink.set_overrides({'flag1': flag('flag1', 2)}, {}), daemon=True)
+    snapshot.start()
+    assert base.reading.wait(5), "The snapshot did not read the base store"
+
+    closer = threading.Thread(target=f.sink.close, daemon=True)
+    closer.start()
+    closer.join(1)
+    closed_while_reading = not closer.is_alive()
+
+    base.release.set()
+    snapshot.join(5)
+    closer.join(5)
+    assert closed_while_reading, "Close waited for the snapshot in progress"
+
+    # The snapshot in progress completes. A later snapshot is ignored.
+    assert f.layer.get(FEATURES, 'flag1').version == 2
+    f.take_notified()
+    f.sink.set_overrides({'flag2': flag('flag2')}, {})
+    assert f.layer.get(FEATURES, 'flag2') is None
     assert f.take_notified() == []
 
 

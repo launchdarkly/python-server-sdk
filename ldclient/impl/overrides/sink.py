@@ -24,8 +24,9 @@ _DIFF_KINDS = (FEATURES, SEGMENTS)
 class OverrideSinkImpl(OverrideSink):
     """
     Applies override layer replacements supplied by an override source, then notifies flag
-    change listeners of every flag whose merged-view evaluation may have changed. Calls are
-    serialized, so overlapping updates from a source cannot interleave.
+    change listeners of every flag whose merged-view evaluation may have changed. Layer updates
+    are serialized, so overlapping updates from a source cannot interleave. Listeners are
+    notified after the lock is released, so a listener can close the client.
     """
 
     def __init__(
@@ -48,28 +49,32 @@ class OverrideSinkImpl(OverrideSink):
         self._notify = notify
         self._has_listeners = has_listeners
         self._lock = threading.Lock()
-        self._closed = False  # guarded by _lock
+        # An event, not a flag that _lock guards, so close never waits for _lock.
+        self._closed = threading.Event()
 
     def set_overrides(self, flags: Dict[str, Any], segments: Dict[str, Any]) -> None:  # type: ignore[override]
         with self._lock:
-            if self._closed:
+            if self._closed.is_set():
                 log.debug("Ignoring an override snapshot supplied after the override source was closed")
                 return
             try:
-                self._apply(flags, segments)
+                affected = self._apply(flags, segments)
             except DeletedItemError as e:
                 # The layer rejected the whole snapshot before changing anything, so nothing is
                 # notified. The error also reaches the source, as for an invalid definition.
                 log.error("Rejected an override snapshot; the overrides in effect stay: %s", e)
                 raise
+        self._notify_all(affected)
 
     def close(self) -> None:
         """
         Stops accepting snapshots. Used when the client is closed: a snapshot that the source
-        supplies while it shuts down is ignored. The layer keeps its contents.
+        supplies after close is ignored. A snapshot that is already in progress completes, and
+        it can notify listeners after close returns. The layer keeps its contents.
         """
-        with self._lock:
-            self._closed = True
+        # Do not take _lock here. A listener can close the client on a thread that holds the
+        # store lock. Another thread can hold _lock and wait for that store lock.
+        self._closed.set()
 
     def close_and_clear(self) -> None:
         """
@@ -78,14 +83,15 @@ class OverrideSinkImpl(OverrideSink):
         overrides, and a late snapshot from the closed source is ignored.
         """
         with self._lock:
-            self._closed = True
-            self._apply({}, {})
+            self._closed.set()
+            affected = self._apply({}, {})
+        self._notify_all(affected)
 
-    def _apply(self, flags: Dict[str, Any], segments: Dict[str, Any]) -> None:
-        # Called with _lock held.
+    def _apply(self, flags: Dict[str, Any], segments: Dict[str, Any]) -> Set[str]:
+        # Called with _lock held. Returns the keys of the affected flags.
         if not self._has_listeners():
             self._layer.set_all(flags, segments)
-            return
+            return set()
 
         previous, current = self._layer.set_all(flags, segments)
         old_merged = snapshot_merged_view(self._base, previous)
@@ -93,6 +99,10 @@ class OverrideSinkImpl(OverrideSink):
         affected = compute_affected_flags(previous, current, old_merged, new_merged)
         if len(affected) > 0:
             log.debug("Override update affected %d flag(s)", len(affected))
+        return affected
+
+    def _notify_all(self, affected: Set[str]) -> None:
+        # Called without _lock held. A listener can then close the client, which closes this sink.
         for key in sorted(affected):
             self._notify(key)
 
