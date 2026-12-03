@@ -49,11 +49,12 @@ class OverrideSinkImpl(OverrideSink):
         self._notify = notify
         self._has_listeners = has_listeners
         self._lock = threading.Lock()
-        self._closed = False  # guarded by _lock
+        # An event, not a flag that _lock guards, so close never waits for _lock.
+        self._closed = threading.Event()
 
     def set_overrides(self, flags: Dict[str, Any], segments: Dict[str, Any]) -> None:  # type: ignore[override]
         with self._lock:
-            if self._closed:
+            if self._closed.is_set():
                 log.debug("Ignoring an override snapshot supplied after the override source was closed")
                 return
             try:
@@ -68,10 +69,12 @@ class OverrideSinkImpl(OverrideSink):
     def close(self) -> None:
         """
         Stops accepting snapshots. Used when the client is closed: a snapshot that the source
-        supplies while it shuts down is ignored. The layer keeps its contents.
+        supplies after close is ignored. A snapshot that is already in progress completes, and
+        it can notify listeners after close returns. The layer keeps its contents.
         """
-        with self._lock:
-            self._closed = True
+        # Do not take _lock here. A listener can close the client on a thread that holds the
+        # store lock. Another thread can hold _lock and wait for that store lock.
+        self._closed.set()
 
     def close_and_clear(self) -> None:
         """
@@ -80,7 +83,7 @@ class OverrideSinkImpl(OverrideSink):
         overrides, and a late snapshot from the closed source is ignored.
         """
         with self._lock:
-            self._closed = True
+            self._closed.set()
             affected = self._apply({}, {})
         self._notify_all(affected)
 
