@@ -2,6 +2,15 @@
 
 All notable changes to the LaunchDarkly Python SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [9.21.2](https://github.com/launchdarkly/python-server-sdk/compare/9.21.1...9.21.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* Pass the environment ID to hooks on the async client ([#598](https://github.com/launchdarkly/python-server-sdk/issues/598)) ([c19b32f](https://github.com/launchdarkly/python-server-sdk/commit/c19b32f00b5239e4a9f6bb255c52a9a5d36d371d))
+* Prevent close from failing or hanging when called from a listener ([#581](https://github.com/launchdarkly/python-server-sdk/issues/581)) ([da24298](https://github.com/launchdarkly/python-server-sdk/commit/da2429842a2fce0921aa2cba77607d3eefab14e0))
+* Prevent polling from keeping a stale ETag after a response without one ([#602](https://github.com/launchdarkly/python-server-sdk/issues/602)) ([6f92816](https://github.com/launchdarkly/python-server-sdk/commit/6f9281678064e5c6464ec07a75ed3e43e1a828aa))
+
 ## [9.21.1](https://github.com/launchdarkly/python-server-sdk/compare/9.21.0...9.21.1) (2026-11-30)
 
 
