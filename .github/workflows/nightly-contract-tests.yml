@@ -1,0 +1,114 @@
+name: Nightly contract tests
+
+# Runs the contract test suites that PR CI runs, with the harness's long-running
+# tests enabled. Those tests are too slow for every pull request.
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # every day at 04:00 UTC
+  workflow_dispatch:
+
+jobs:
+  contract-tests:
+    name: contract tests (${{ matrix.service }}, harness ${{ matrix.harness }})
+    runs-on: ubuntu-latest
+
+    # The harness runs tests one at a time and the long-running tests are mostly
+    # wall-clock waits, so each service and harness version runs as its own
+    # parallel job. Both test services declare retry-conformance-fdv1-streaming
+    # and retry-conformance-fdv1-polling but not retry-conformance-fdv2, so the
+    # FDv2 synchronizer-parking tests (85 to 110 minutes in java-core and
+    # go-server-sdk) skip themselves here.
+    #
+    # Harness v2: the FDv1 retry-conformance tests wait on real backoff timing.
+    # They take 65 to 75 minutes in go-server-sdk and java-core, which declare
+    # the same two capabilities.
+    #
+    # Harness v3: the FDv2 recovery and fallback tests wait out the 5-minute
+    # recovery period three times, and the polling-interval and ETag tests wait
+    # on 30-second poll intervals. About 30 minutes in all.
+    #
+    # Every SDK's nightly contract test jobs use the same 180-minute limit. It
+    # leaves headroom for a regression that makes scenarios burn their full
+    # timeouts instead of returning early, while staying well under the 6-hour
+    # default.
+    timeout-minutes: 180
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [sync, async]
+        harness: [v2, v3]
+        include:
+          - service: sync
+            make-target: start-contract-test-service-bg
+            port: 9000
+            log: /tmp/contract-test-service.log
+          - service: async
+            make-target: start-async-contract-test-service-bg
+            port: 9001
+            log: /tmp/async-contract-test-service.log
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.14"
+
+      - uses: launchdarkly/gh-actions/actions/persistent-stores@persistent-stores/v0
+        with:
+          redis: true
+          consul: true
+          dynamodb: true
+
+      # start-*-contract-test-service-bg depends on install-contract-tests-deps,
+      # and the -bg target backgrounds the whole chain. Install first so the
+      # dependency sync does not race the harness connecting to the service.
+      - name: Install contract test dependencies
+        run: make install-contract-tests-deps
+
+      - name: Start ${{ matrix.service }} contract test service
+        run: make ${{ matrix.make-target }}
+
+      - name: Create JUnit output directory
+        run: mkdir -p junit
+
+      - name: Run contract tests ${{ matrix.harness }} (with long-running tests)
+        uses: launchdarkly/gh-actions/actions/contract-tests@contract-tests/v1
+        with:
+          test_service_port: ${{ matrix.port }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: ${{ matrix.harness }}
+          enable_persistence_tests: "true"
+          debug_logging: "true"
+          extra_params: "-enable-long-running-tests -junit junit/contract-tests-${{ matrix.service }}-${{ matrix.harness }}.xml"
+
+      - name: Upload contract test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contract-test-results-${{ matrix.service }}-${{ matrix.harness }}
+          path: junit/
+          if-no-files-found: warn
+
+      - name: Upload contract test service log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contract-test-service-log-${{ matrix.service }}-${{ matrix.harness }}
+          path: ${{ matrix.log }}
+          if-no-files-found: warn
+
+  notify-failure:
+    needs: [contract-tests]
+    # Any result other than a clean pass, so a timeout or cancellation also
+    # notifies. failure() alone misses those.
+    if: ${{ always() && needs.contract-tests.result != 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: launchdarkly/gh-actions/actions/notify-workflow-failure@notify-workflow-failure/v0.1.0
+        with:
+          token: ${{ secrets.SLACK_APP_TOKEN }}
+          channel: "#sdks-python"
