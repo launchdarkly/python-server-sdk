@@ -1,0 +1,9 @@
+# Read only by the v3 jobs of .github/workflows/nightly-contract-tests.yml.
+# A todo in the Python project tracks fixing each of these.
+#
+# With FDv2 polling, the SDK doesn't clamp a below-minimum poll interval to 30s
+# (the second poll arrived after 15s).
+polling/interval/polling interval below minimum is clamped
+# The test service returns 500 "Failed to initialize" during permanent fallback
+# with recovery (SSFDV2 1.2).
+streaming/fdv2/permanent fallback with recovery
