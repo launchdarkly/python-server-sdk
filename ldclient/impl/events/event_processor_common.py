@@ -5,6 +5,8 @@ These classes contain no I/O and are used by both the sync (event_processor.py)
 and async (async_event_processor.py) implementations.
 """
 
+import math
+import queue
 from calendar import timegm
 from collections import namedtuple
 from email.utils import parsedate
@@ -12,6 +14,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ldclient.config import PrivateAttributesConfig
 from ldclient.context import Context
+from ldclient.impl.events.delivery_cooldown import (
+    DeliveryCooldownTracker,
+    WindowToken
+)
 from ldclient.impl.events.event_context_formatter import EventContextFormatter
 from ldclient.impl.events.event_summarizer import EventSummarizer, EventSummary
 from ldclient.impl.events.types import (
@@ -21,10 +27,11 @@ from ldclient.impl.events.types import (
     EventInputIdentify
 )
 from ldclient.impl.lru_cache import SimpleLRUCache
+from ldclient.impl.retry import FailureKind, classify_http_status
 from ldclient.impl.sampler import Sampler
 from ldclient.impl.util import (
     current_time_millis,
-    is_http_error_recoverable,
+    http_error_description,
     log,
     timedelta_millis
 )
@@ -50,6 +57,8 @@ class IndexEvent:
 
 
 FlushPayload = namedtuple('FlushPayload', ['events', 'summary'])
+
+EventProcessorMessage = namedtuple('EventProcessorMessage', ['type', 'param'])
 
 
 class EventBuffer:
@@ -241,23 +250,25 @@ class EventDispatcherBase:
 
     This class does not define ``__init__``. Subclasses are responsible for
     setting the following attributes, which these methods rely on:
-    ``_disabled``, ``_outbox`` (an :class:`EventBuffer`), ``_sampler``,
-    ``_context_keys``, ``_last_known_past_time``, ``_omit_anonymous_contexts``,
-    and ``_deduplicated_contexts``.
+    ``_cooldown`` (a :class:`DeliveryCooldownTracker`), ``_inbox_put`` (posts a
+    message to the main loop's inbox without blocking, raising ``queue.Full``
+    if it is full), ``_outbox`` (an :class:`EventBuffer`),
+    ``_sampler``, ``_context_keys``, ``_last_known_past_time``,
+    ``_omit_anonymous_contexts``, ``_deduplicated_contexts``, and
+    ``_diagnostic_accumulator``.
     """
 
-    _disabled: bool
+    _cooldown: DeliveryCooldownTracker
+    _inbox_put: Callable[[EventProcessorMessage], None]
     _outbox: EventBuffer
     _sampler: Sampler
     _context_keys: SimpleLRUCache
     _last_known_past_time: int
     _omit_anonymous_contexts: bool
     _deduplicated_contexts: int
+    _diagnostic_accumulator: Any
 
     def _process_event(self, event: EventInput):
-        if self._disabled:
-            return
-
         # Decide whether to add the event to the payload. Feature events may be added twice, once for
         # the event (if tracked) and once for debugging.
         context: Optional[Context] = None
@@ -328,12 +339,89 @@ class EventDispatcherBase:
                 return True
         return False
 
-    def _handle_response(self, r):
-        server_date_str = r.headers.get('Date')
-        if server_date_str is not None:
-            server_date = parsedate(server_date_str)
-            if server_date is not None:
-                timestamp = int(timegm(server_date) * 1000)
-                self._last_known_past_time = timestamp
-        if r.status > 299 and not is_http_error_recoverable(r.status):
-            self._disabled = True
+    # While a window is open, a flush of any kind is a no-op that behaves exactly as if the batch
+    # had been sent and the service had refused it: the buffered events are disposed of, and any
+    # context introductions they carried are forgotten so a later payload can introduce those
+    # contexts again. Only the network attempt and the serialization work are skipped.
+    def _discard_payload_in_cooldown(self):
+        payload = self._outbox.get_payload()
+        if len(payload.events) == 0 and payload.summary.is_empty():
+            return
+        # No batch reached the service, so the diagnostic batch-size stat must not report one.
+        if self._diagnostic_accumulator:
+            self._diagnostic_accumulator.record_events_in_batch(0)
+        self._outbox.clear()
+        event_count = len(payload.events) + (0 if payload.summary.is_empty() else 1)
+        if any(isinstance(e, (IndexEvent, EventInputIdentify)) for e in payload.events):
+            self._context_keys.clear()
+        remaining_seconds = max(1, math.ceil(self._cooldown.remaining()))
+        message = "Discarded %d events: event delivery is cooling down for another %d seconds" % (event_count, remaining_seconds)
+        if self._cooldown.take_discard_warning():
+            log.warning(message)
+        else:
+            log.debug(message)
+
+    def _handle_response(self, r, token: Optional[WindowToken]):
+        """
+        Records the outcome of an analytics event delivery: ``r`` is the final response, or ``None``
+        if the payload was not delivered.
+        """
+        if r is None:
+            # The batch was not delivered, and the delivery schedule must know that: this counts as
+            # an ordinary failure, which breaks the consecutive-success streak without opening a
+            # cooldown window.
+            self._cooldown.record_failure(token)
+        elif is_unexpected_event_post_failure(r.status):
+            self._note_unexpected_failure(token)
+        elif r.status < 300:
+            if self._cooldown.record_success(token):
+                log.info("Event delivery resumed after cooldown")
+            server_date_str = r.headers.get('Date')
+            if server_date_str is not None:
+                server_date = parsedate(server_date_str)
+                if server_date is not None:
+                    timestamp = int(timegm(server_date) * 1000)
+                    self._last_known_past_time = timestamp
+        else:
+            self._cooldown.record_failure(token)
+
+    def _note_unexpected_failure(self, token: Optional[WindowToken]):
+        window_seconds = self._cooldown.record_unexpected_failure(token)
+        if window_seconds > 0:
+            # The refused batch's index and identify events were lost with it, so forget every
+            # context key.
+            self._request_context_keys_flush()
+            log.error("Event delivery failed with an unexpected error; event delivery will not be attempted for the next %d seconds" % window_seconds)
+
+    def _request_context_keys_flush(self):
+        """
+        Asks the main loop to forget every context key, without blocking. Outcomes can arrive on a
+        thread other than the main loop's, which owns the context keys.
+        """
+        try:
+            self._inbox_put(EventProcessorMessage('flush_contexts', None))
+        except queue.Full:
+            log.debug("Event processor inbox is full; context keys will be forgotten at the next scheduled flush instead")
+
+
+def is_unexpected_event_post_failure(status: int) -> bool:
+    """
+    Returns True if an event post's HTTP status is an unexpected failure. A 413 is not: only that
+    payload is dropped.
+    """
+    return status != 413 and classify_http_status(status) == FailureKind.UNEXPECTED
+
+
+def check_if_event_post_error_is_recoverable_and_log(error_context: str, status: int, recoverable_message: str) -> bool:
+    """
+    Logs an unsuccessful response to an event post, and returns True if the post should be retried.
+    """
+    error_desc = http_error_description(status)
+    if status == 413:
+        log.warning("Error %s (the payload was too large; it was dropped and not retried): %s" % (error_context, error_desc))
+        return False
+    if is_unexpected_event_post_failure(status):
+        log.error("Error %s (the payload will not be retried): %s" % (error_context, error_desc))
+        return False
+    log.warning("Error %s (%s): %s" % (error_context, recoverable_message, error_desc))
+    return True

@@ -7,7 +7,6 @@ import gzip
 import json
 import queue
 import uuid
-from collections import namedtuple
 from random import Random
 from typing import Callable, Optional, Union
 
@@ -21,12 +20,18 @@ from ldclient.impl.aio.concurrency import (
     BoundedTaskSet
 )
 from ldclient.impl.aio.transport import AsyncHTTPTransport
+from ldclient.impl.events.delivery_cooldown import (
+    DeliveryCooldownTracker,
+    WindowToken
+)
 from ldclient.impl.events.diagnostics import create_diagnostic_init
 from ldclient.impl.events.event_processor_common import (
     CURRENT_EVENT_SCHEMA,
     EventBuffer,
     EventDispatcherBase,
-    EventOutputFormatter
+    EventOutputFormatter,
+    EventProcessorMessage,
+    check_if_event_post_error_is_recoverable_and_log
 )
 from ldclient.impl.events.types import EventInput
 from ldclient.impl.http import ASYNC_USER_AGENT
@@ -42,36 +47,31 @@ from ldclient.interfaces import AsyncEventProcessor
 __MAX_FLUSH_CONCURRENCY__ = 5
 
 
-EventProcessorMessage = namedtuple('EventProcessorMessage', ['type', 'param'])
-
-
 class EventPayloadSendTask:
-    def __init__(self, http: AsyncHTTPTransport, config: AsyncConfig, formatter: EventOutputFormatter, payload, response_fn: Callable):
+    def __init__(self, http: AsyncHTTPTransport, config: AsyncConfig, formatter: EventOutputFormatter, payload, token: WindowToken, response_fn: Callable):
         self._http = http
         self._config = config
         self._formatter = formatter
         self._payload = payload
+        self._token = token
         self._response_fn = response_fn
 
     async def run(self):
-        try:
-            output_events = self._formatter.make_output_events(self._payload.events, self._payload.summary)
-            await self._do_send(output_events)
-        except Exception:
-            log.warning('Unhandled exception in event processor. Analytics events were not processed.', exc_info=True)
-
-    async def _do_send(self, output_events):
         # noinspection PyBroadException
         try:
+            output_events = self._formatter.make_output_events(self._payload.events, self._payload.summary)
             json_body = json.dumps(output_events, separators=(',', ':'))
             log.debug('Sending events payload: ' + json_body)
             payload_id = str(uuid.uuid4())
             r = await _post_events_with_retry(self._http, self._config, self._config.events_uri, payload_id, json_body, "%d events" % len(output_events))
-            if r:
-                self._response_fn(r)
-            return r
-        except Exception as e:
-            log.warning('Unhandled exception in event processor. Analytics events were not processed. [%s]', e)
+        except Exception:
+            log.warning('Unhandled exception in event processor. Analytics events were not processed.', exc_info=True)
+            r = None
+        # noinspection PyBroadException
+        try:
+            self._response_fn(r, self._token)
+        except Exception:
+            log.warning('Unhandled exception in event processor while handling an event delivery result.', exc_info=True)
 
 
 class DiagnosticEventSendTask:
@@ -91,14 +91,16 @@ class DiagnosticEventSendTask:
 
 
 class EventDispatcher(EventDispatcherBase):
-    def __init__(self, inbox: AsyncQueue, config: AsyncConfig, http_client, diagnostic_accumulator=None):
+    def __init__(self, inbox: AsyncQueue, config: AsyncConfig, http_client, diagnostic_accumulator=None, cooldown: Optional[DeliveryCooldownTracker] = None):
         self._inbox = inbox
+        self._inbox_put = inbox.put_nowait
         self._config = config
         # When no client is injected, the transport creates one targeting the
         # events URI and owns it (closing it on shutdown); an injected client
         # remains owned by the caller.
         self._http = AsyncHTTPTransport(config, client=http_client)
-        self._disabled = False
+        # Only tests pass a cooldown tracker, to control its clock.
+        self._cooldown = DeliveryCooldownTracker() if cooldown is None else cooldown
         self._outbox = EventBuffer(config.events_max_pending)
         self._context_keys = SimpleLRUCache(config.context_keys_capacity)
         self._formatter = EventOutputFormatter(config)
@@ -157,15 +159,19 @@ class EventDispatcher(EventDispatcherBase):
 
     def _trigger_flush(self) -> bool:
         """Hands the buffered events to a flush worker. Returns True if handed
-        off (or there was nothing to flush), or False if all workers are busy
-        and the events were left buffered for a later attempt."""
-        if self._disabled:
+        off (or there was nothing to flush, or a cooldown window discarded
+        them), or False if all workers are busy and the events were left
+        buffered for a later attempt."""
+        token = self._cooldown.begin_delivery_unless_in_cooldown()
+        if token is None:
+            # Discarding is this batch's disposition, so there is nothing to retry.
+            self._discard_payload_in_cooldown()
             return True
         payload = self._outbox.get_payload()
         if self._diagnostic_accumulator:
             self._diagnostic_accumulator.record_events_in_batch(len(payload.events))
         if len(payload.events) > 0 or not payload.summary.is_empty():
-            task = EventPayloadSendTask(self._http, self._config, self._formatter, payload, self._handle_response)
+            task = EventPayloadSendTask(self._http, self._config, self._formatter, payload, token, self._handle_response)
             if self._flush_workers.try_run(task.run):
                 # The events have been handed off to a flush worker; clear them from our buffer.
                 self._outbox.clear()
@@ -295,7 +301,7 @@ async def _post_events_with_retry(http_client: AsyncHTTPTransport, config: Async
             r = await http_client.request('POST', uri, headers=hdrs, body=data)
             if r.status < 300:
                 return r
-            recoverable = check_if_error_is_recoverable_and_log(context, r.status, None, next_action_message)
+            recoverable = check_if_event_post_error_is_recoverable_and_log(context, r.status, next_action_message)
             if not recoverable:
                 return r
         except Exception as e:
