@@ -400,7 +400,9 @@ async def test_event_schema_not_set_on_diagnostic_send():
         assert mock_http.request_headers.get('X-LaunchDarkly-Event-Schema') is None
 
 
-async def verify_unrecoverable_http_error(status: int):
+async def verify_cooldown_http_error(status: int):
+    # The error opens a cooldown window, so the next flush makes no delivery attempt. Resuming after
+    # the window is covered in test_async_event_processor_cooldown.py.
     mock_http = MockAioHttp()
     async with make_processor(mock_http, sdk_key='SDK_KEY') as ep:
         mock_http.set_response_status(status)
@@ -430,12 +432,12 @@ async def verify_recoverable_http_error(status: int):
         assert mock_http.request_data is not None
 
 
-async def test_no_more_payloads_are_sent_after_401_error():
-    await verify_unrecoverable_http_error(401)
+async def test_no_more_payloads_are_sent_during_cooldown_after_401_error():
+    await verify_cooldown_http_error(401)
 
 
-async def test_no_more_payloads_are_sent_after_403_error():
-    await verify_unrecoverable_http_error(403)
+async def test_no_more_payloads_are_sent_during_cooldown_after_403_error():
+    await verify_cooldown_http_error(403)
 
 
 async def test_will_still_send_after_408_error():

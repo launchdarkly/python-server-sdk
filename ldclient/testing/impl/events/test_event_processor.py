@@ -675,12 +675,12 @@ def test_periodic_diagnostic_includes_deduplicated_users():
         assert diag_event['deduplicatedUsers'] == 1
 
 
-def test_no_more_payloads_are_sent_after_401_error():
-    verify_unrecoverable_http_error(401)
+def test_no_more_payloads_are_sent_during_cooldown_after_401_error():
+    verify_cooldown_http_error(401)
 
 
-def test_no_more_payloads_are_sent_after_403_error():
-    verify_unrecoverable_http_error(403)
+def test_no_more_payloads_are_sent_during_cooldown_after_403_error():
+    verify_cooldown_http_error(403)
 
 
 def test_will_still_send_after_408_error():
@@ -737,7 +737,9 @@ def test_http_proxy(monkeypatch):
     do_proxy_tests(_event_processor_proxy_test, 'POST', monkeypatch)
 
 
-def verify_unrecoverable_http_error(status):
+def verify_cooldown_http_error(status):
+    # The error opens a cooldown window, so the next flush makes no delivery attempt. Resuming after
+    # the window is covered in test_event_processor_cooldown.py.
     with DefaultTestProcessor(sdk_key='SDK_KEY') as ep:
         mock_http.set_response_status(status)
         ep.send_event(EventInputIdentify(timestamp, context))

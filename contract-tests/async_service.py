@@ -57,6 +57,7 @@ async def handle_status(request: aiohttp.web.Request) -> aiohttp.web.Response:
             'event-gzip',
             'optional-event-gzip',
             'diagnostic-events',
+            'event-delivery-cooldown',
             'event-sampling',
             'polling-gzip',
             'inline-context-all',
