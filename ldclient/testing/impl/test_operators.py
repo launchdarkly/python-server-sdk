@@ -94,6 +94,11 @@ from ldclient.testing.builders import *
         ["semVerGreaterThan", "2.0", "2.0.1", False],
         ["semVerLessThan", "2.0.1", "xbad%ver", False],
         ["semVerGreaterThan", "2.0.1", "xbad%ver", False],
+        ["semVerEqual", "1.2\n", "1.2.0", False],
+        ["semVerEqual", "1\n", "1.0.0", False],
+        ["semVerEqual", "1.2-rc1\n", "1.2.0-rc1", False],
+        ["semVerEqual", "1.2.0", "1.2\n", False],
+        ["semVerEqual", "1.2.3\n", "1.2.3", False],
     ],
 )
 def test_operator(op, context_value, clause_value, expected):

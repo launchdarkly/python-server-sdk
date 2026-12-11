@@ -81,7 +81,8 @@ def parse_semver(input: Any) -> Optional[VersionInfo]:
 
 
 def _add_zero_version_component(input):
-    m = re.search("^([0-9.]*)(.*)", input)
+    # DOTALL keeps a trailing newline in the second group, so that the parse still rejects it.
+    m = re.search("^([0-9.]*)(.*)", input, re.DOTALL)
     if m is None:
         return input + ".0"
     return m.group(1) + ".0" + m.group(2)
