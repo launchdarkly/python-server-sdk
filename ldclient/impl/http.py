@@ -94,21 +94,32 @@ class HTTPFactory:
 def _get_proxy_url(target_base_uri):
     """
     Determine the proxy URL to use for a given target URI, based on the
-    environment variables http_proxy, https_proxy, and no_proxy.
+    environment variables http_proxy, https_proxy, and no_proxy, or their
+    uppercase equivalents. A lowercase variable takes precedence.
 
     If the target URI is an https URL, the proxy will be determined from the HTTPS_PROXY variable.
     If the target URI is not https, the proxy will be determined from the HTTP_PROXY variable.
 
     In either of the above instances, if the NO_PROXY variable contains either
     the target domain or '*', no proxy will be used.
+
+    HTTP_PROXY is ignored when REQUEST_METHOD is set, because in a CGI
+    environment it can be controlled by the client's "Proxy" request header.
     """
     if target_base_uri is None:
         return None
 
     target_host, target_port, is_https = _get_target_host_and_port(target_base_uri)
 
-    proxy_url = environ.get('https_proxy') if is_https else environ.get('http_proxy')
-    no_proxy = environ.get('no_proxy', '').strip()
+    if is_https:
+        proxy_url = environ.get('https_proxy', environ.get('HTTPS_PROXY'))
+    elif 'REQUEST_METHOD' in environ:
+        proxy_url = environ.get('http_proxy')
+    else:
+        proxy_url = environ.get('http_proxy', environ.get('HTTP_PROXY'))
+    # An empty value means that no proxy is configured.
+    proxy_url = proxy_url or None
+    no_proxy = environ.get('no_proxy', environ.get('NO_PROXY', '')).strip()
 
     if proxy_url is None or no_proxy == '*':
         return None
