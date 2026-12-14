@@ -409,13 +409,18 @@ def _create_persistent_store(persistent_store_config: dict):
 
         # Import boto3 for DynamoDB configuration
         import boto3
+        from botocore.config import Config as BotocoreConfig
 
         # Create DynamoDB client with test credentials
         dynamodb_opts = {
             'endpoint_url': endpoint_url,
             'region_name': 'us-east-1',
             'aws_access_key_id': 'dummy',
-            'aws_secret_access_key': 'dummy'
+            'aws_secret_access_key': 'dummy',
+            # Make one attempt for each request. The store recovery tests cut
+            # the connection during a write. A boto3 retry can then succeed,
+            # and the SDK does not see the failed write.
+            'config': BotocoreConfig(retries={'total_max_attempts': 1}),
         }
 
         return DynamoDB.new_feature_store(
