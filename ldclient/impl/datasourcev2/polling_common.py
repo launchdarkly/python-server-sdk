@@ -14,6 +14,7 @@ from ldclient.impl.datasystem.protocolv2 import (
     PutObject,
     has_unsupported_kind
 )
+from ldclient.impl.retry import FailureKind, classify_http_status
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
     _LD_FD_FALLBACK_HEADER,
@@ -250,36 +251,16 @@ def map_polling_result(
                 ),
             )
 
-            if fallback:
-                return PollDecision(
-                    Update(
-                        state=DataSourceState.OFF,
-                        error=error_info,
-                        fallback_to_fdv1=True,
-                        environment_id=envid,
-                    ),
-                    PollAction.BREAK,
-                )
-
-            status_code = result.exception.status
-            if is_http_error_recoverable(status_code):
-                return PollDecision(
-                    Update(
-                        state=DataSourceState.INTERRUPTED,
-                        error=error_info,
-                        environment_id=envid,
-                    ),
-                    PollAction.WAIT_CONTINUE,
-                )
-
-            return PollDecision(
-                Update(
-                    state=DataSourceState.OFF,
-                    error=error_info,
-                    environment_id=envid,
-                ),
-                PollAction.BREAK,
+            unexpected = classify_http_status(result.exception.status) is FailureKind.UNEXPECTED
+            update = Update(
+                state=DataSourceState.INTERRUPTED,
+                error=error_info,
+                fallback_to_fdv1=bool(fallback),
+                environment_id=envid,
+                unexpected_failure=unexpected,
             )
+            action = PollAction.BREAK if fallback or unexpected else PollAction.WAIT_CONTINUE
+            return PollDecision(update, action)
 
         error_info = DataSourceErrorInfo(
             kind=DataSourceErrorKind.NETWORK_ERROR,
@@ -293,7 +274,7 @@ def map_polling_result(
         if fallback:
             return PollDecision(
                 Update(
-                    state=DataSourceState.OFF,
+                    state=DataSourceState.INTERRUPTED,
                     error=error_info,
                     fallback_to_fdv1=True,
                     environment_id=envid,

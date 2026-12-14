@@ -506,14 +506,13 @@ def test_invalid_json_decoding(events):  # pylint: disable=redefined-outer-name
     assert len(updates[1].change_set.changes) == 0
 
 
-def test_stops_on_unrecoverable_status_code(
+def test_stops_and_reports_unexpected_failure_on_unexpected_status_code(
     events,
 ):  # pylint: disable=redefined-outer-name
     error = HTTPStatusError(401)
     fault = Fault(error=error)
     builder = list_sse_client(
         [
-            # This will generate an error but the stream should continue
             fault,
             # We send these valid combinations to ensure the stream is NOT
             # being processed after the 401.
@@ -524,10 +523,14 @@ def test_stops_on_unrecoverable_status_code(
 
     synchronizer = make_streaming_data_source()
     synchronizer._sse_client_builder = builder
+
+    # Run the synchronizer until it stops.
     updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
 
+    # It stops after one update that reports an unexpected failure.
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is True
     assert updates[0].change_set is None
     assert updates[0].fallback_to_fdv1 is False
     assert updates[0].environment_id is None
@@ -548,31 +551,38 @@ def test_continues_on_recoverable_status_code(
 
     builder = list_sse_client(
         [
-            # This will generate an error but the stream should continue
+            # A 400, which is a normal error.
             fault1,
             events[EventName.SERVER_INTENT],
+            # A 408, which is a normal error.
             fault2,
-            # We send these valid combinations to ensure the stream will
-            # continue to be processed.
+            # A complete payload after the errors.
             events[EventName.SERVER_INTENT],
             events[EventName.PAYLOAD_TRANSFERRED],
         ]
     )
     synchronizer = make_streaming_data_source()
     synchronizer._sse_client_builder = builder
+
+    # Run the synchronizer through the events.
     updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
 
+    # The 400 is reported as a normal failure.
     assert len(updates) == 3
     assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is False
     assert updates[0].error is not None
     assert updates[0].error.kind == DataSourceErrorKind.ERROR_RESPONSE
     assert updates[0].error.status_code == 400
 
+    # The 408 is reported as a normal failure.
     assert updates[1].state == DataSourceState.INTERRUPTED
+    assert updates[1].unexpected_failure is False
     assert updates[1].error is not None
     assert updates[1].error.kind == DataSourceErrorKind.ERROR_RESPONSE
     assert updates[1].error.status_code == 408
 
+    # The stream continues and delivers the payload.
     assert updates[2].state == DataSourceState.VALID
     assert updates[2].change_set is not None
     assert len(updates[2].change_set.changes) == 0
@@ -698,14 +708,14 @@ def test_fallback_header_with_payload_emits_valid_with_fallback(events):  # pyli
 
 
 def test_fallback_latched_on_start_carries_through_unrecoverable_fault():
-    """Once a Start latches the FDv1 directive, an unrecoverable Fault that
-    follows must propagate the directive even when the error itself does not
-    carry the header. The directive is one-way and terminal, so the latched
-    state from the original Start drives the Update emitted on shutdown --
-    losing it would silently strand the consumer on FDv2 instead of handing
-    off to the FDv1 Fallback Synchronizer."""
+    """Once a Start latches the FDv1 directive, a Fault with an unexpected
+    status that follows must propagate the directive even when the error
+    itself does not carry the header. The directive is one-way and terminal,
+    so the latched state from the original Start drives the Update emitted on
+    shutdown -- losing it would silently strand the consumer on FDv2 instead
+    of handing off to the FDv1 Fallback Synchronizer."""
     start_action = Start(headers={_LD_FD_FALLBACK_HEADER: 'true'})
-    # 401 is unrecoverable and the error carries no fallback header itself.
+    # 401 is unexpected, and the error carries no fallback header itself.
     error = HTTPStatusError(401)
     fault_action = Fault(error=error)
 
@@ -713,10 +723,14 @@ def test_fallback_latched_on_start_carries_through_unrecoverable_fault():
 
     synchronizer = make_streaming_data_source()
     synchronizer._sse_client_builder = builder
+
+    # Run the synchronizer until the 401 stops it.
     updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
 
+    # The one update reports the unexpected failure and carries the latched directive.
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is True
     assert updates[0].fallback_to_fdv1 is True
     assert updates[0].error is not None
     assert updates[0].error.status_code == 401
@@ -773,10 +787,13 @@ def test_envid_from_fault_action():
 
     synchronizer = make_streaming_data_source()
     synchronizer._sse_client_builder = builder
+
+    # Run the synchronizer until the 401 stops it.
     updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
 
+    # The update carries the environment ID from the fault's headers.
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
     assert updates[0].environment_id == 'test-env-fault'
     assert updates[0].error is not None
     assert updates[0].error.status_code == 401
@@ -793,15 +810,19 @@ def test_envid_not_cleared_from_next_error():
 
     synchronizer = make_streaming_data_source()
     synchronizer._sse_client_builder = builder
+
+    # Run the synchronizer through a 408 with headers and a 401 without them.
     updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
 
+    # The 408 update carries the environment ID from its headers.
     assert len(updates) == 2
     assert updates[0].state == DataSourceState.INTERRUPTED
     assert updates[0].environment_id == 'test-env-fault'
     assert updates[0].error is not None
     assert updates[0].error.status_code == 408
 
-    assert updates[1].state == DataSourceState.OFF
+    # The 401 update keeps the environment ID from the earlier fault.
+    assert updates[1].state == DataSourceState.INTERRUPTED
     assert updates[1].environment_id == 'test-env-fault'
     assert updates[1].error is not None
     assert updates[1].error.status_code == 401
@@ -816,12 +837,32 @@ def test_envid_from_fault_with_fallback():
 
     synchronizer = make_streaming_data_source()
     synchronizer._sse_client_builder = builder
+
+    # Run the synchronizer until the directive stops it.
     updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
 
+    # The update carries the directive and the environment ID, and a 503 is not unexpected.
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is False
     assert updates[0].fallback_to_fdv1 is True
     assert updates[0].environment_id == 'test-env-503'
+
+
+def test_unexpected_status_code_with_fallback_header_reports_both():
+    error = HTTPStatusError(401, headers={_LD_FD_FALLBACK_HEADER: 'true'})
+
+    synchronizer = make_streaming_data_source()
+    synchronizer._sse_client_builder = list_sse_client([Fault(error=error)])
+
+    # Run the synchronizer until it stops.
+    updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
+
+    # One update reports both the unexpected failure and the directive.
+    assert len(updates) == 1
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is True
+    assert updates[0].fallback_to_fdv1 is True
 
 
 def test_envid_from_recoverable_fault(events):  # pylint: disable=redefined-outer-name

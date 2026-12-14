@@ -2096,9 +2096,19 @@ class Update:
     back to the FDv1 Fallback Synchronizer (via the X-LD-FD-Fallback
     response header). When True, callers must apply any accompanying
     ``change_set`` first and then terminally switch to the FDv1 Fallback
-    Synchronizer. The flag may ride along on Valid or Off updates.
+    Synchronizer. The flag may ride along on Valid or Interrupted updates.
     """
     environment_id: Optional[str] = None
+    unexpected_failure: bool = False
+    """
+    True if this update reports an unexpected failure, such as an HTTP 401.
+    After such an update, the synchronizer makes no further attempt.
+    """
+    reset_threshold_met: bool = False
+    """
+    True if the synchronizer has just met its retry reset threshold. If no
+    other update is due, send it on a VALID update with no ``change_set``.
+    """
 
 
 class Synchronizer(Protocol):  # pylint: disable=too-few-public-methods

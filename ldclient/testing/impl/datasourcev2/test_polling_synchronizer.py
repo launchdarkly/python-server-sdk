@@ -281,7 +281,7 @@ def test_recoverable_error_continues():
     assert valid.change_set.changes[0].action == ChangeType.DELETE
 
 
-def test_unrecoverable_error_shuts_down():
+def test_unexpected_error_reports_unexpected_failure_and_stops():
     builder = ChangeSetBuilder()
     builder.start(intent=IntentCode.TRANSFER_FULL)
     builder.add_delete(version=101, kind=ObjectKind.FLAG, key="flag-key")
@@ -297,21 +297,85 @@ def test_unrecoverable_error_shuts_down():
         poll_interval=0.01,
         requester=ListBasedRequester(results=iter([_failure, polling_result])),
     )
+    # Poll once and receive a 401.
     sync = synchronizer.sync(MockSelectorStore(Selector.no_selector()))
-    off = next(sync)
-    assert off.state == DataSourceState.OFF
-    assert off.error is not None
-    assert off.error.kind == DataSourceErrorKind.ERROR_RESPONSE
-    assert off.error.status_code == 401
-    assert off.fallback_to_fdv1 is False
-    assert off.environment_id is None
-    assert off.change_set is None
+    interrupted = next(sync)
 
-    try:
+    # The update reports an unexpected failure.
+    assert interrupted.state == DataSourceState.INTERRUPTED
+    assert interrupted.unexpected_failure is True
+    assert interrupted.error is not None
+    assert interrupted.error.kind == DataSourceErrorKind.ERROR_RESPONSE
+    assert interrupted.error.status_code == 401
+    assert interrupted.fallback_to_fdv1 is False
+    assert interrupted.environment_id is None
+    assert interrupted.change_set is None
+
+    # The synchronizer makes no further attempt after an unexpected failure.
+    with pytest.raises(StopIteration):
         next(sync)
-        assert False, "Expected StopIteration"
-    except StopIteration:
-        pass
+
+
+@pytest.mark.parametrize("status", [400, 408, 429, 500, 503])
+def test_normal_http_error_is_not_an_unexpected_failure(status):
+    _failure = _Fail(
+        error="error for test", exception=UnsuccessfulResponseException(status=status)
+    )
+    polling_result: PollingResult = _Success(value=(ChangeSetBuilder.no_changes(), {}))
+
+    synchronizer = PollingDataSource(
+        poll_interval=0.01,
+        requester=ListBasedRequester(results=iter([_failure, polling_result])),
+    )
+
+    # Poll twice: a normal HTTP error, then a success.
+    sync = synchronizer.sync(MockSelectorStore(Selector.no_selector()))
+    interrupted = next(sync)
+    valid = next(sync)
+
+    # The error is not unexpected, and polling continues after it.
+    assert interrupted.state == DataSourceState.INTERRUPTED
+    assert interrupted.unexpected_failure is False
+    assert valid.state == DataSourceState.VALID
+
+
+def test_unexpected_error_with_fallback_header_reports_both():
+    _failure = _Fail(
+        error="error for test",
+        exception=UnsuccessfulResponseException(status=401),
+        headers={_LD_FD_FALLBACK_HEADER: 'true'},
+    )
+
+    synchronizer = PollingDataSource(
+        poll_interval=0.01,
+        requester=ListBasedRequester(results=iter([_failure])),
+    )
+
+    # Run the synchronizer until it stops.
+    updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
+
+    # One update reports both the unexpected failure and the directive.
+    assert len(updates) == 1
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is True
+    assert updates[0].fallback_to_fdv1 is True
+
+
+def test_second_successful_poll_in_a_row_meets_reset_threshold():
+    success: PollingResult = _Success(value=(ChangeSetBuilder.no_changes(), {}))
+    failure = _Fail(error="error for test", exception=UnsuccessfulResponseException(status=500))
+
+    synchronizer = PollingDataSource(
+        poll_interval=0.01,
+        requester=ListBasedRequester(results=iter([success, failure, success, success, success])),
+    )
+
+    # Poll five times: a success, a failure, then three successes.
+    sync = synchronizer.sync(MockSelectorStore(Selector.no_selector()))
+    updates = [next(sync) for _ in range(5)]
+
+    # Only the second success in a row meets the threshold.
+    assert [u.reset_threshold_met for u in updates] == [False, False, False, True, False]
 
 
 def test_envid_from_success_headers():
@@ -421,12 +485,12 @@ def test_envid_from_error_headers_unrecoverable():
         requester=ListBasedRequester(results=iter([_failure])),
     )
     sync = synchronizer.sync(MockSelectorStore(Selector.no_selector()))
-    off = next(sync)
+    interrupted = next(sync)
 
-    assert off.state == DataSourceState.OFF
-    assert off.environment_id == 'test-env-401'
-    assert off.error is not None
-    assert off.error.status_code == 401
+    assert interrupted.state == DataSourceState.INTERRUPTED
+    assert interrupted.environment_id == 'test-env-401'
+    assert interrupted.error is not None
+    assert interrupted.error.status_code == 401
 
 
 def test_envid_from_error_with_fallback():
@@ -446,11 +510,12 @@ def test_envid_from_error_with_fallback():
         requester=ListBasedRequester(results=iter([_failure])),
     )
     sync = synchronizer.sync(MockSelectorStore(Selector.no_selector()))
-    off = next(sync)
+    interrupted = next(sync)
 
-    assert off.state == DataSourceState.OFF
-    assert off.fallback_to_fdv1 is True
-    assert off.environment_id == 'test-env-503'
+    assert interrupted.state == DataSourceState.INTERRUPTED
+    assert interrupted.unexpected_failure is False
+    assert interrupted.fallback_to_fdv1 is True
+    assert interrupted.environment_id == 'test-env-503'
 
 
 def test_envid_from_generic_error_with_headers():
@@ -482,8 +547,8 @@ def test_envid_from_generic_error_with_headers():
 
 def test_synchronizer_generic_error_with_fallback_header_halts():
     """A non-HTTP error (e.g. malformed JSON) carrying X-LD-FD-Fallback: true
-    must halt the synchronizer and emit OFF + fallback_to_fdv1=True rather
-    than retrying the FDv2 endpoint."""
+    must halt the synchronizer and emit INTERRUPTED + fallback_to_fdv1=True
+    rather than retrying the FDv2 endpoint."""
     headers_error = {
         _LD_ENVID_HEADER: 'test-env-generic',
         _LD_FD_FALLBACK_HEADER: 'true',
@@ -497,7 +562,8 @@ def test_synchronizer_generic_error_with_fallback_header_halts():
     updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
 
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is False
     assert updates[0].fallback_to_fdv1 is True
     assert updates[0].environment_id == 'test-env-generic'
     assert updates[0].error is not None

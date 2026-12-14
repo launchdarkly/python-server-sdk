@@ -4,7 +4,7 @@ the sync and async streaming synchronizers.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import time
 from typing import Optional
 
@@ -138,13 +138,7 @@ def with_fallback_signal(update: Update, fallback_requested: bool) -> Update:
     """
     if not fallback_requested or update.fallback_to_fdv1:
         return update
-    return Update(
-        state=update.state,
-        change_set=update.change_set,
-        error=update.error,
-        fallback_to_fdv1=True,
-        environment_id=update.environment_id,
-    )
+    return replace(update, fallback_to_fdv1=True)
 
 
 @dataclass
@@ -207,10 +201,11 @@ def classify_stream_error(
 
         if error.headers is not None and error.headers.get(_LD_FD_FALLBACK_HEADER) == 'true':
             update = Update(
-                state=DataSourceState.OFF,
+                state=DataSourceState.INTERRUPTED,
                 error=error_info,
                 fallback_to_fdv1=True,
                 environment_id=envid,
+                unexpected_failure=not is_http_error_recoverable(error.status),
             )
             return StreamErrorDecision(
                 update=update,
@@ -224,14 +219,11 @@ def classify_stream_error(
         )
         is_recoverable = is_http_error_recoverable(error.status)
         update = Update(
-            state=(
-                DataSourceState.INTERRUPTED
-                if is_recoverable
-                else DataSourceState.OFF
-            ),
+            state=DataSourceState.INTERRUPTED,
             error=error_info,
             fallback_to_fdv1=False,
             environment_id=envid,
+            unexpected_failure=not is_recoverable,
         )
 
         if not is_recoverable:

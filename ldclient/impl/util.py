@@ -159,7 +159,7 @@ def http_error_message(status, context, retryable_message="will retry"):
     Deprecated. The FDv1 data sources build their own message, so that it can
     report the real retry delay.
     """
-    return "Received %s for %s - %s" % (http_error_description(status), context, retryable_message if is_http_error_recoverable(status) else "giving up permanently")
+    return "Received %s for %s - %s" % (http_error_description(status), context, retryable_message if is_http_error_recoverable(status) else "will retry after a delay")
 
 
 def check_if_error_is_recoverable_and_log(error_context, status_code, error_desc, recoverable_message):

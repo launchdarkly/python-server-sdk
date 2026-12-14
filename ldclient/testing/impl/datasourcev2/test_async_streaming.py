@@ -255,19 +255,25 @@ async def test_recoverable_fault_yields_interrupted_and_continues():
 
 
 @pytest.mark.asyncio
-async def test_unrecoverable_fault_yields_off_and_halts():
+async def test_unexpected_fault_reports_unexpected_failure_and_halts():
     src = make_streaming_data_source()
 
     actions = [
+        # A 401, which is an unexpected failure.
         Fault(error=HTTPStatusError(401)),
+        # A complete payload that must not be processed after the 401.
         server_intent_event(IntentCode.TRANSFER_FULL),
         put_object_event("flag-1"),
         payload_transferred_event(),
     ]
 
+    # Run the synchronizer through the actions.
     updates = await collect_updates(src, actions)
+
+    # It stops after one update that reports an unexpected failure.
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is True
     assert src._running is False
 
 
@@ -277,13 +283,19 @@ async def test_fault_with_fallback_header_halts_with_signal():
 
     headers = {_LD_FD_FALLBACK_HEADER: 'true', _LD_ENVID_HEADER: 'env1'}
     actions = [
+        # A 503 that carries the fallback directive.
         Fault(error=HTTPStatusError(503, headers=headers)),
+        # An event that must not be processed after the directive.
         server_intent_event(IntentCode.TRANSFER_FULL),
     ]
 
+    # Run the synchronizer through the actions.
     updates = await collect_updates(src, actions)
+
+    # It stops after one normal-failure update that carries the directive and environment ID.
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is False
     assert updates[0].fallback_to_fdv1 is True
     assert updates[0].environment_id == 'env1'
 
