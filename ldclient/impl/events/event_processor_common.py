@@ -367,7 +367,7 @@ class EventDispatcherBase:
         else:
             log.debug(message)
 
-    def _handle_response(self, r, token: Optional[WindowToken]):
+    def _handle_response(self, r, window_token: Optional[WindowToken]):
         """
         Records the outcome of an analytics event delivery: ``r`` is the final response, or ``None``
         if the payload was not delivered.
@@ -376,11 +376,11 @@ class EventDispatcherBase:
             # The batch was not delivered, and the delivery schedule must know that: this counts as
             # an ordinary failure, which breaks the consecutive-success streak without opening a
             # cooldown window.
-            self._cooldown.record_failure(token)
+            self._cooldown.record_failure(window_token)
         elif is_unexpected_event_post_failure(r.status):
-            self._note_unexpected_failure(token)
+            self._note_unexpected_failure(window_token)
         elif r.status < 300:
-            if self._cooldown.record_success(token):
+            if self._cooldown.record_success(window_token):
                 log.info("Event delivery resumed after cooldown")
             server_date_str = r.headers.get('Date')
             if server_date_str is not None:
@@ -389,10 +389,10 @@ class EventDispatcherBase:
                     timestamp = int(timegm(server_date) * 1000)
                     self._last_known_past_time = timestamp
         else:
-            self._cooldown.record_failure(token)
+            self._cooldown.record_failure(window_token)
 
-    def _note_unexpected_failure(self, token: Optional[WindowToken]):
-        window_seconds = self._cooldown.record_unexpected_failure(token)
+    def _note_unexpected_failure(self, window_token: Optional[WindowToken]):
+        window_seconds = self._cooldown.record_unexpected_failure(window_token)
         if window_seconds > 0:
             # The refused batch's index and identify events were lost with it, so forget every
             # context key.

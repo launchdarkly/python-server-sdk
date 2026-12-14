@@ -428,7 +428,7 @@ def test_in_window_discard_reports_zero_events_in_last_batch():
 
 
 def test_failure_of_a_concurrent_delivery_after_the_probe_succeeds_opens_no_window(processor):
-    # Two deliveries leave after the window: the probe, and a second flush that shares its token.
+    # Two deliveries leave after the window: the probe, and a second flush that shares its window token.
     processor.open_window()
     processor.pass_window()
     release_probe = threading.Event()
@@ -457,7 +457,7 @@ def test_failure_of_a_concurrent_delivery_after_the_probe_succeeds_opens_no_wind
     release_probe.set()
     processor.ep._wait_until_inactive()
 
-    # The sibling's token went stale when the probe ended the window, so its 401 opens nothing but
+    # The sibling's window token went stale when the probe ended the window, so its 401 opens nothing but
     # still breaks the success streak: the next unexpected failure opens the doubled window.
     assert not processor.tracker.in_cooldown()
     processor.http.set_response_func(None)
@@ -477,7 +477,7 @@ def test_full_inbox_when_a_window_opens_is_logged(processor, caplog):
 
 
 def test_exception_while_handling_a_delivery_result_is_logged_and_delivery_continues(processor, caplog):
-    def raise_error(r, token):
+    def raise_error(r, window_token):
         raise Exception("handler failure")
 
     processor.dispatcher._handle_response = raise_error

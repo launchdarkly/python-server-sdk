@@ -115,18 +115,18 @@ class DeliveryCooldownTracker:
             remaining = self._window_end - self._time_fn()
             return remaining if remaining > 0 else 0
 
-    def record_success(self, token: Optional[WindowToken]) -> bool:
+    def record_success(self, window_token: Optional[WindowToken]) -> bool:
         """
         Records a successful delivery. The retry state resets only after
         :data:`COOLDOWN_RESET_THRESHOLD` consecutive successes. Stale outcomes, and outcomes
         arriving while a window is open, update nothing.
 
-        :param token: the token issued when this delivery was dispatched
+        :param window_token: the window token issued when this delivery was dispatched
         :return: True when this success is the probe that ended a window (the first success after
             the window elapsed), so the caller can log the resumption
         """
         with self._lock:
-            if not self._is_current(token):
+            if not self._is_current(window_token):
                 return False
             if self.in_cooldown():
                 return False  # defensive: a current token cannot originate inside a window
@@ -141,22 +141,22 @@ class DeliveryCooldownTracker:
                 self._attempts = 0
             return resumed
 
-    def record_failure(self, token: Optional[WindowToken]):
+    def record_failure(self, window_token: Optional[WindowToken]):
         """
         Records a delivery failure that was not unexpected. It breaks the consecutive-success
         streak, even on a stale token, but never opens or lengthens a window. Unstamped outcomes
         update nothing.
 
-        :param token: the token issued when this delivery was dispatched
+        :param window_token: the window token issued when this delivery was dispatched
         """
         with self._lock:
-            if token is None:
+            if window_token is None:
                 return  # unstamped: not the outcome of a real delivery
             # A real failure breaks the streak regardless of its era: the reset threshold counts
             # consecutive successful deliveries, and a failure between two successes makes them
             # non-consecutive no matter which round dispatched it.
             self._consecutive_successes = 0
-            if not self._is_current(token):
+            if not self._is_current(window_token):
                 return
             if self.in_cooldown():
                 return  # defensive: a current token cannot originate inside a window
@@ -166,7 +166,7 @@ class DeliveryCooldownTracker:
                 self._window_end = None
                 self._epoch += 1
 
-    def record_unexpected_failure(self, token: Optional[WindowToken]) -> float:
+    def record_unexpected_failure(self, window_token: Optional[WindowToken]) -> float:
         """
         Records a delivery failure classified as unexpected. It opens a window that doubles from
         :data:`COOLDOWN_INITIAL_WINDOW_SECONDS` up to :data:`COOLDOWN_MAX_WINDOW_SECONDS` per failed
@@ -174,15 +174,15 @@ class DeliveryCooldownTracker:
         window, so one incident's concurrent failures step the ladder only once. Unstamped outcomes
         update nothing.
 
-        :param token: the token issued when this delivery was dispatched
+        :param window_token: the window token issued when this delivery was dispatched
         :return: the length in seconds of the newly opened window, or zero if no window was opened
         """
         with self._lock:
-            if token is None:
+            if window_token is None:
                 return 0  # unstamped: not the outcome of a real delivery
             # See record_failure: a real failure breaks the streak regardless of its era.
             self._consecutive_successes = 0
-            if not self._is_current(token):
+            if not self._is_current(window_token):
                 return 0
             if self.in_cooldown():
                 return 0  # defensive: a current token cannot originate inside a window
@@ -196,5 +196,5 @@ class DeliveryCooldownTracker:
             self._window_end = self._time_fn() + window
             return window
 
-    def _is_current(self, token: Optional[WindowToken]) -> bool:
-        return token is not None and token._generation == self._epoch + 1
+    def _is_current(self, window_token: Optional[WindowToken]) -> bool:
+        return window_token is not None and window_token._generation == self._epoch + 1

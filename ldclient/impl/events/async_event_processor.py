@@ -48,12 +48,12 @@ __MAX_FLUSH_CONCURRENCY__ = 5
 
 
 class EventPayloadSendTask:
-    def __init__(self, http: AsyncHTTPTransport, config: AsyncConfig, formatter: EventOutputFormatter, payload, token: WindowToken, response_fn: Callable):
+    def __init__(self, http: AsyncHTTPTransport, config: AsyncConfig, formatter: EventOutputFormatter, payload, window_token: WindowToken, response_fn: Callable):
         self._http = http
         self._config = config
         self._formatter = formatter
         self._payload = payload
-        self._token = token
+        self._window_token = window_token
         self._response_fn = response_fn
 
     async def run(self):
@@ -69,7 +69,7 @@ class EventPayloadSendTask:
             r = None
         # noinspection PyBroadException
         try:
-            self._response_fn(r, self._token)
+            self._response_fn(r, self._window_token)
         except Exception:
             log.warning('Unhandled exception in event processor while handling an event delivery result.', exc_info=True)
 
@@ -162,8 +162,8 @@ class EventDispatcher(EventDispatcherBase):
         off (or there was nothing to flush, or a cooldown window discarded
         them), or False if all workers are busy and the events were left
         buffered for a later attempt."""
-        token = self._cooldown.begin_delivery_unless_in_cooldown()
-        if token is None:
+        window_token = self._cooldown.begin_delivery_unless_in_cooldown()
+        if window_token is None:
             # Discarding is this batch's disposition, so there is nothing to retry.
             self._discard_payload_in_cooldown()
             return True
@@ -171,7 +171,7 @@ class EventDispatcher(EventDispatcherBase):
         if self._diagnostic_accumulator:
             self._diagnostic_accumulator.record_events_in_batch(len(payload.events))
         if len(payload.events) > 0 or not payload.summary.is_empty():
-            task = EventPayloadSendTask(self._http, self._config, self._formatter, payload, token, self._handle_response)
+            task = EventPayloadSendTask(self._http, self._config, self._formatter, payload, window_token, self._handle_response)
             if self._flush_workers.try_run(task.run):
                 # The events have been handed off to a flush worker; clear them from our buffer.
                 self._outbox.clear()
