@@ -1,3 +1,5 @@
+import logging
+import os
 from os import environ
 from typing import Optional, Tuple
 from urllib.parse import urlparse
@@ -12,6 +14,11 @@ SYNC_USER_AGENT = "PythonClient"
 #: User-Agent product token for the asynchronous client. Sync and async ship in
 #: one package, so the token is how LaunchDarkly tells the two apart.
 ASYNC_USER_AGENT = "PythonAsyncClient"
+
+# Windows environment names are not case-sensitive.
+_IS_WINDOWS = os.name == 'nt'
+
+log = logging.getLogger('ldclient.util')
 
 
 def _application_header_value(application: dict) -> str:
@@ -95,16 +102,26 @@ def _get_proxy_url(target_base_uri):
     """
     Determine the proxy URL to use for a given target URI, based on the
     environment variables http_proxy, https_proxy, and no_proxy, or their
-    uppercase equivalents. A lowercase variable takes precedence.
+    uppercase equivalents.
 
-    If the target URI is an https URL, the proxy will be determined from the HTTPS_PROXY variable.
-    If the target URI is not https, the proxy will be determined from the HTTP_PROXY variable.
+    If the target URI is an https URL, the proxy comes from https_proxy or
+    HTTPS_PROXY. Otherwise, the proxy comes from http_proxy or HTTP_PROXY.
 
-    In either of the above instances, if the NO_PROXY variable contains either
-    the target domain or '*', no proxy will be used.
+    A lowercase variable takes precedence over the uppercase variable, even
+    when its value is empty. An empty value means that no proxy is used.
+
+    If a proxy value has no scheme, the SDK logs a warning and uses http://.
+    If the SDK cannot parse a proxy value, it logs a warning and uses no proxy.
+
+    No proxy is used if no_proxy (or NO_PROXY) is '*', or if one of its
+    comma-separated entries matches the target host, and the target port if
+    the entry has a port. The SDK ignores an entry with a port that is not a
+    number.
 
     HTTP_PROXY is ignored when REQUEST_METHOD is set, because in a CGI
-    environment it can be controlled by the client's "Proxy" request header.
+    environment the client's "Proxy" request header can set it. Windows
+    environment names are not case-sensitive, so on Windows no http proxy is
+    used when REQUEST_METHOD is set.
     """
     if target_base_uri is None:
         return None
@@ -112,13 +129,13 @@ def _get_proxy_url(target_base_uri):
     target_host, target_port, is_https = _get_target_host_and_port(target_base_uri)
 
     if is_https:
-        proxy_url = environ.get('https_proxy', environ.get('HTTPS_PROXY'))
+        proxy_var = 'https_proxy' if 'https_proxy' in environ else 'HTTPS_PROXY'
     elif 'REQUEST_METHOD' in environ:
-        proxy_url = environ.get('http_proxy')
+        proxy_var = None if _IS_WINDOWS else 'http_proxy'
     else:
-        proxy_url = environ.get('http_proxy', environ.get('HTTP_PROXY'))
+        proxy_var = 'http_proxy' if 'http_proxy' in environ else 'HTTP_PROXY'
     # An empty value means that no proxy is configured.
-    proxy_url = proxy_url or None
+    proxy_url = _normalize_proxy_url(proxy_var, environ.get(proxy_var, '').strip()) if proxy_var else None
     no_proxy = environ.get('no_proxy', environ.get('NO_PROXY', '')).strip()
 
     if proxy_url is None or no_proxy == '*':
@@ -127,18 +144,42 @@ def _get_proxy_url(target_base_uri):
         return proxy_url
 
     for no_proxy_entry in no_proxy.split(','):
-        if no_proxy_entry == '':
-            continue
         parts = no_proxy_entry.strip().split(':')
-        if len(parts) == 1:
-            if target_host.endswith(no_proxy_entry):
-                return None
-            continue
         if parts[0] == '':
             continue
-        if target_host.endswith(parts[0]) and target_port == int(parts[1]):
+        if len(parts) == 1:
+            if target_host.endswith(parts[0]):
+                return None
+            continue
+        try:
+            no_proxy_port = int(parts[1])
+        except ValueError:
+            continue
+        if target_host.endswith(parts[0]) and target_port == no_proxy_port:
             return None
 
+    return proxy_url
+
+
+def _normalize_proxy_url(proxy_var: str, proxy_url: str) -> Optional[str]:
+    """
+    Return a proxy URL that the HTTP clients can use, or None if there is no
+    usable proxy. The log messages do not include the value, because the value
+    can contain credentials.
+    """
+    if proxy_url == '':
+        return None
+    if '://' not in proxy_url:
+        log.warning("The %s environment variable has no scheme; the SDK uses http://", proxy_var)
+        proxy_url = 'http://' + proxy_url
+    try:
+        parsed = urllib3.util.parse_url(proxy_url)
+    except urllib3.exceptions.LocationParseError:
+        log.warning("The SDK cannot parse the %s environment variable; the SDK uses no proxy", proxy_var)
+        return None
+    if parsed.scheme not in ('http', 'https') or not parsed.host:
+        log.warning("The %s environment variable is not an http or https proxy URL; the SDK uses no proxy", proxy_var)
+        return None
     return proxy_url
 
 
