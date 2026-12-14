@@ -241,6 +241,8 @@ class Evaluator:
 
         # All of the clauses are met. See if the context buckets in
         bucket = _bucket_context(None, context, rule.rollout_context_kind, segment_key, salt, rule.bucket_by)
+        # A negative bucket means that the context does not have the rule's context kind. Use a bucket of 0.
+        bucket = max(bucket, 0.0)
         weight = rule.weight / 100000.0
         return bucket < weight
 
