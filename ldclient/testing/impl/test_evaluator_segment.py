@@ -132,3 +132,9 @@ def test_segment_cycle_detection(depth: int):
     result = evaluator.evaluate(flag, context, event_factory)
     assert result.detail.value is None
     assert result.detail.reason == {'kind': 'ERROR', 'errorKind': 'MALFORMED_FLAG'}
+
+
+def test_segment_rule_with_zero_weight_does_not_match_context_without_rollout_context_kind():
+    context = Context.create('foo')
+    segment = SegmentBuilder('test').rules(SegmentRuleBuilder().weight(0).rollout_context_kind('org').clauses(make_clause_matching_context(context)).build()).build()
+    assert _segment_matches_context(segment, context) is False

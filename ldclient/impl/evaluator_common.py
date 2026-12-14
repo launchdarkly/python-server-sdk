@@ -111,9 +111,10 @@ def _variation_index_for_context(flag: FeatureFlag, vr: VariationOrRollout, cont
 
     bucket_by = None if rollout.is_experiment else rollout.bucket_by
     bucket = _bucket_context(rollout.seed, context, rollout.context_kind, flag.key, flag.salt, bucket_by)
+    # _bucket_context returns a negative value if the context does not have the rollout's context kind.
+    # In that case, the bucket value is 0 and the "in experiment" state is false.
     is_experiment = rollout.is_experiment and bucket >= 0
-    # _bucket_context returns a negative value if the context didn't exist, in which case we
-    # still end up returning the first bucket, but we will force the "in experiment" state to be false.
+    bucket = max(bucket, 0.0)
 
     sum = 0.0
     for wv in variations:
