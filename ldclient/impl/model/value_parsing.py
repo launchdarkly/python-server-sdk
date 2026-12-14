@@ -64,6 +64,10 @@ def parse_time(input: Any) -> Optional[float]:
 def parse_semver(input: Any) -> Optional[VersionInfo]:
     if not isinstance(input, str):
         return None
+    # Semantic versions cannot contain whitespace. Versions of the semver package before 3.1.0
+    # accept one trailing newline, so this check does not rely on the package.
+    if input != input.strip():
+        return None
     try:
         return VersionInfo.parse(input)
     except TypeError:
@@ -81,7 +85,7 @@ def parse_semver(input: Any) -> Optional[VersionInfo]:
 
 
 def _add_zero_version_component(input):
-    # DOTALL keeps a trailing newline in the second group, so that the parse still rejects it.
+    # DOTALL keeps a newline in the second group, so that the parse still rejects the value.
     m = re.search("^([0-9.]*)(.*)", input, re.DOTALL)
     if m is None:
         return input + ".0"
