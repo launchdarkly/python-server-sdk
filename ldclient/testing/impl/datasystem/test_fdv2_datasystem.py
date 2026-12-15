@@ -133,6 +133,18 @@ def short_fallback_ttl(monkeypatch):
         yield
 
 
+class _SteppingClock:
+    """Stands in for monotonic_seconds, moving ``step`` seconds forward on every read."""
+
+    def __init__(self, step: float):
+        self.now = 1000.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
 @pytest.mark.parametrize("with_flag", [False, True])
 def test_selectorless_initializer_signals_ready_after_exhaustion(with_flag):
     ready = Event()
@@ -974,6 +986,50 @@ def test_fdv2_returns_from_fdv1_when_the_fallback_ttl_ends(monkeypatch):
     # The FDv1 fallback ran once, and the primary ran again after it.
     assert fdv1.build_count == 1
     assert primary.build_count == 2
+    fdv2.stop()
+
+
+def test_fdv2_falls_back_when_the_fallback_condition_is_met(monkeypatch):
+    monkeypatch.setattr("ldclient.impl.datasystem.fdv2._CONDITION_CHECK_INTERVAL", 0.05)
+    # Each read of the clock is 11 seconds later, past the 10 seconds a synchronizer has to initialize.
+    monkeypatch.setattr(fdv2_common, "monotonic_seconds", _SteppingClock(11))
+    # The primary reports a normal failure and keeps running.
+    primary = _ScriptedBuilder([[Update(state=DataSourceState.INTERRUPTED)]])
+    # The fallback delivers a flag.
+    fallback = _ScriptedBuilder([
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("fallback-flag", False).change_set)],
+    ])
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[primary, fallback]))
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the fallback condition to move it to the fallback.
+    fdv2.start(Event())
+    assert flag_seen.wait(2), "The data system did not move to the fallback"
+
+    # Each synchronizer ran once.
+    assert primary.build_count == 1
+    assert fallback.build_count == 1
+    fdv2.stop()
+
+
+def test_fdv2_with_no_synchronizers_ends_after_the_fallback_ttl(short_fallback_ttl):
+    init = _StaticInitializer(
+        "fallback-initializer",
+        _Fail(error="boom", exception=None, headers={_LD_FD_FALLBACK_HEADER: 'true'}),
+    )
+    # No synchronizer and no FDv1 fallback is configured.
+    data_system_config = DataSystemConfig(initializers=[_InitializerBuilder(init)], synchronizers=None)
+    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
+    set_on_ready = Event()
+
+    # Start the data system with an initializer that requests a fallback to FDv1.
+    started = time.monotonic()
+    fdv2.start(set_on_ready)
+
+    # The synchronizer loop ends once the Fallback TTL elapses with nothing to run, and signals readiness as it ends.
+    assert set_on_ready.wait(2), "The synchronizer loop did not end"
+    assert time.monotonic() - started >= 0.2
     fdv2.stop()
 
 

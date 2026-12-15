@@ -116,6 +116,18 @@ def short_fallback_ttl(monkeypatch):
         yield
 
 
+class _SteppingClock:
+    """Stands in for monotonic_seconds, moving ``step`` seconds forward on every read."""
+
+    def __init__(self, step: float):
+        self.now = 1000.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
 class MockAsyncInitializer:
     """A controllable async initializer for testing."""
 
@@ -782,6 +794,47 @@ async def test_async_fdv2_returns_from_fdv1_when_the_fallback_ttl_ends(monkeypat
     # The FDv1 fallback ran once, and the primary ran again after it.
     assert fdv1.build_count == 1
     assert primary.build_count == 2
+    await fdv2.stop()
+
+
+@pytest.mark.asyncio
+async def test_async_fdv2_falls_back_when_the_fallback_condition_is_met(monkeypatch):
+    monkeypatch.setattr("ldclient.impl.datasystem.async_fdv2._CONDITION_CHECK_INTERVAL", 0.05)
+    # Each read of the clock is 11 seconds later, past the 10 seconds a synchronizer has to initialize.
+    monkeypatch.setattr(fdv2_common, "monotonic_seconds", _SteppingClock(11))
+    # The primary reports a normal failure and keeps running.
+    primary = _ScriptedAsyncBuilder([[Update(state=DataSourceState.INTERRUPTED)]])
+    # The fallback delivers a flag.
+    fallback = _ScriptedAsyncBuilder([[_make_valid_update()]])
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[primary, fallback]))
+    flag_seen = asyncio.Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the fallback condition to move it to the fallback.
+    fdv2.start(asyncio.Event())
+    await asyncio.wait_for(flag_seen.wait(), timeout=2)
+
+    # Each synchronizer ran once.
+    assert primary.build_count == 1
+    assert fallback.build_count == 1
+    await fdv2.stop()
+
+
+@pytest.mark.asyncio
+async def test_async_fdv2_with_no_synchronizers_ends_after_the_fallback_ttl(short_fallback_ttl):
+    init = MockAsyncInitializer(_Fail(error="boom", exception=None, headers={_LD_FD_FALLBACK_HEADER: 'true'}))
+    # No synchronizer and no FDv1 fallback is configured.
+    data_system_config = DataSystemConfig(initializers=[MockAsyncInitializerBuilder(init)], synchronizers=None)
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), data_system_config)
+    set_on_ready = asyncio.Event()
+
+    # Start the data system with an initializer that requests a fallback to FDv1.
+    started = time.monotonic()
+    fdv2.start(set_on_ready)
+
+    # The synchronizer loop ends once the Fallback TTL elapses with nothing to run, and signals readiness as it ends.
+    await asyncio.wait_for(set_on_ready.wait(), timeout=2)
+    assert time.monotonic() - started >= 0.2
     await fdv2.stop()
 
 
