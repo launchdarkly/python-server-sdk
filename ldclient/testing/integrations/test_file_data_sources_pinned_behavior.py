@@ -283,14 +283,18 @@ def test_v2_fetch_failure_message_names_the_path(tmp_path):
     assert result.error.startswith('Unable to load flag data from "%s": ' % path)
 
 
-def test_v2_sync_ends_with_off_when_the_initial_load_fails(tmp_path):
+def test_v2_sync_ends_with_an_unexpected_failure_when_the_initial_load_fails(tmp_path):
     path = os.path.join(str(tmp_path), 'data.json')
     write_file(path, '{"flagValues":{')
     source = make_v2_source(path, force_polling=True, poll_interval=0.1)
     try:
+        # Run the synchronizer on a file that cannot be parsed.
         updates = list(source.sync(MockSelectorStore(Selector.no_selector())))
+
+        # It ends after one update that reports an unexpected failure naming the file.
         assert len(updates) == 1
-        assert updates[0].state == DataSourceState.OFF
+        assert updates[0].state == DataSourceState.INTERRUPTED
+        assert updates[0].unexpected_failure is True
         assert updates[0].change_set is None
         assert updates[0].error is not None
         assert updates[0].error.kind == DataSourceErrorKind.INVALID_DATA

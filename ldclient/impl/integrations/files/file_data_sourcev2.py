@@ -125,13 +125,14 @@ class _FileDataSourceV2:
         initial_result = self.fetch(ss)
         if isinstance(initial_result, _Fail):
             yield Update(
-                state=DataSourceState.OFF,
+                state=DataSourceState.INTERRUPTED,
                 error=DataSourceErrorInfo(
                     kind=DataSourceErrorKind.INVALID_DATA,
                     status_code=0,
                     time=current_time_millis(),
                     message=initial_result.error,
                 ),
+                unexpected_failure=True,
             )
             return
 
@@ -163,13 +164,14 @@ class _FileDataSourceV2:
                 log.error("Error in file data synchronizer: %s" % repr(e))
                 traceback.print_exc()
                 yield Update(
-                    state=DataSourceState.OFF,
+                    state=DataSourceState.INTERRUPTED,
                     error=DataSourceErrorInfo(
                         kind=DataSourceErrorKind.UNKNOWN,
                         status_code=0,
                         time=current_time_millis(),
                         message=f"Error in file data synchronizer: {str(e)}",
                     ),
+                    unexpected_failure=True,
                 )
                 break
 
