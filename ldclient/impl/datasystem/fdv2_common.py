@@ -36,6 +36,9 @@ from ldclient.interfaces import (
 # The wait after a park before another synchronizer starts, in seconds, before jitter.
 _FAILOVER_DELAY = 1.0
 
+# The longest Fallback TTL a directive may set, and the default when it sets none, in seconds.
+_FDV1_FALLBACK_TTL = 60 * 60
+
 
 class DataSourceStatusProviderImpl(DataSourceStatusProvider):
     def __init__(self, listeners: Listeners):
@@ -144,6 +147,11 @@ class ConditionDirective(str, Enum):
     FDV1 suggests that we should immediately fall back to the FDv1 Fallback Synchronizer.
     """
 
+    FDV1_FALLBACK_ENDED = "fdv1_fallback_ended"
+    """
+    FDV1_FALLBACK_ENDED suggests that the Fallback TTL has elapsed and the other synchronizers should run again.
+    """
+
 
 class _StateAgeTracker:
     """
@@ -213,18 +221,35 @@ def recovery_condition(status: DataSourceStatus, seconds_in_state: float) -> boo
     return healthy_for_too_long
 
 
+def fdv1_fallback_ttl(server_ttl: Optional[float]) -> float:
+    """
+    Returns the Fallback TTL to use, in seconds: the server's if it is in (0, 1 hour], or else
+    the jittered default.
+    """
+    if server_ttl is not None and 0 < server_ttl <= _FDV1_FALLBACK_TTL:
+        return server_ttl
+    return jittered(_FDV1_FALLBACK_TTL)
+
+
 T = TypeVar("T")
 
 
 class _SynchronizerSlot(Generic[T]):
     """One configured synchronizer and its parking state."""
 
-    def __init__(self, builder: DataSourceBuilder[T]):
+    def __init__(self, builder: DataSourceBuilder[T], is_fdv1_fallback: bool = False):
         self.builder = builder
+        self.is_fdv1_fallback = is_fdv1_fallback
+        # True when the slot may not be selected: the FDv1 fallback before a directive, the others during one.
+        self.excluded = is_fdv1_fallback
         # The monotonic time at which the synchronizer stops being parked, or None if it is not parked.
         self.unpark_time: Optional[float] = None
         # The number of unexpected failures since the synchronizer last met its reset threshold.
         self.park_count = 0
+
+    def is_eligible(self) -> bool:
+        """Returns True if the synchronizer may be selected: it is neither excluded nor parked."""
+        return not self.excluded and self.unpark_time is None
 
 
 class _SynchronizerList(Generic[T]):
@@ -233,10 +258,14 @@ class _SynchronizerList(Generic[T]):
     current. Use it from a single thread or task.
     """
 
-    def __init__(self, builders: List[DataSourceBuilder[T]]):
+    def __init__(self, builders: List[DataSourceBuilder[T]], fdv1_builder: Optional[DataSourceBuilder[T]] = None):
         self._slots = [_SynchronizerSlot(builder) for builder in builders]
+        if fdv1_builder is not None:
+            self._slots.append(_SynchronizerSlot(fdv1_builder, is_fdv1_fallback=True))
         # The index of the current synchronizer, or -1 if there is none.
         self._current = -1
+        # The monotonic time at which the fallback to FDv1 ends, or None if no fallback is in effect.
+        self._fdv1_fallback_until: Optional[float] = None
 
     @property
     def current_index(self) -> int:
@@ -260,7 +289,7 @@ class _SynchronizerList(Generic[T]):
         self._unpark_expired()
         for offset in range(1, len(self._slots) + 1):
             index = (self._current + offset) % len(self._slots)
-            if self._slots[index].unpark_time is None:
+            if self._slots[index].is_eligible():
                 self._current = index
                 return True
         self._current = -1
@@ -282,19 +311,55 @@ class _SynchronizerList(Generic[T]):
         """Returns the jittered wait after a park before another synchronizer starts."""
         return jittered(_FAILOVER_DELAY)
 
-    def earliest_unpark_time(self) -> float:
-        """Returns the monotonic time of the earliest unpark. Call it only when every synchronizer is parked."""
-        return min(slot.unpark_time for slot in self._slots if slot.unpark_time is not None)
+    def earliest_unpark_time(self) -> Optional[float]:
+        """
+        Returns the monotonic time of the earliest unpark, or of the end of the fallback to FDv1 if
+        that is sooner. Returns None if no synchronizer is parked and no fallback is in effect.
+        """
+        times = [slot.unpark_time for slot in self._slots if not slot.excluded and slot.unpark_time is not None]
+        if self._fdv1_fallback_until is not None:
+            times.append(self._fdv1_fallback_until)
+        return min(times) if times else None
+
+    def fall_back_to_fdv1(self, ttl: float) -> None:
+        """
+        Makes the FDv1 fallback, if there is one, the only synchronizer that may be selected for
+        ``ttl`` seconds. Clears the current synchronizer, so that :meth:`next` selects it.
+        """
+        for slot in self._slots:
+            slot.excluded = not slot.is_fdv1_fallback
+        self._current = -1
+        self._fdv1_fallback_until = monotonic_seconds() + ttl
+
+    def extend_fdv1_fallback(self, ttl: float) -> None:
+        """Sets the end of the fallback to FDv1 to ``ttl`` seconds from now, for a directive during the fallback."""
+        self._fdv1_fallback_until = monotonic_seconds() + ttl
+
+    def maybe_end_fdv1_fallback(self) -> bool:
+        """
+        Ends the fallback to FDv1 if its end has passed, so that every synchronizer except the FDv1
+        fallback may be selected again. Returns True if it ended the fallback.
+        """
+        if self._fdv1_fallback_until is None or monotonic_seconds() < self._fdv1_fallback_until:
+            return False
+        for slot in self._slots:
+            slot.excluded = slot.is_fdv1_fallback
+        self._fdv1_fallback_until = None
+        return True
+
+    def is_current_fdv1_fallback(self) -> bool:
+        """Returns True if the current synchronizer is the FDv1 fallback."""
+        return self._current >= 0 and self._slots[self._current].is_fdv1_fallback
 
     def has_more_preferred_eligible(self) -> bool:
         """Returns True if a synchronizer before the current one is eligible."""
         self._unpark_expired()
-        return any(slot.unpark_time is None for slot in self._slots[:self._current])
+        return any(slot.is_eligible() for slot in self._slots[:self._current])
 
     def has_other_eligible(self) -> bool:
         """Returns True if a synchronizer other than the current one is eligible."""
         self._unpark_expired()
-        return any(slot.unpark_time is None for index, slot in enumerate(self._slots) if index != self._current)
+        return any(slot.is_eligible() for index, slot in enumerate(self._slots) if index != self._current)
 
     def _unpark_expired(self) -> None:
         """Clears the park of each synchronizer whose unpark time has passed."""
@@ -345,6 +410,15 @@ class _FDv2Base:
     def _create_store(self, flag_change_listeners: Listeners, change_set_listeners: Listeners) -> _StoreBase:
         """Create and return the coordinator's store."""
         raise NotImplementedError
+
+    def _park_current(self, synchronizers: _SynchronizerList[T], name: str) -> None:
+        """Parks the current synchronizer, named ``name``, after an unexpected failure, and logs it."""
+        delay = synchronizers.park_current()
+        error = self._data_source_status_provider.status.error
+        log.warning(
+            "Synchronizer %s is backing off for %ds after an unexpected error (%s); it will be retried",
+            name, delay, error.message if error is not None and error.message else "unknown error",
+        )
 
     def _persistent_store_outage_recovery(self, data_store_status: DataStoreStatus) -> None:
         """
