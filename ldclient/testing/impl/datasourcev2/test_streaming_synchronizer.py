@@ -4,6 +4,7 @@
 import json
 from abc import abstractmethod
 from typing import Iterable, List, Optional
+from unittest import mock
 
 import pytest
 from ld_eventsource.actions import Action, Start
@@ -11,6 +12,7 @@ from ld_eventsource.http import HTTPStatusError
 from ld_eventsource.sse_client import Event, Fault
 
 from ldclient.config import Config, DataSourceBuilderConfig, HTTPConfig
+from ldclient.impl import retry
 from ldclient.impl.datasourcev2.streaming import (
     STREAMING_ENDPOINT,
     SseClientBuilder,
@@ -23,6 +25,7 @@ from ldclient.impl.datasystem.protocolv2 import (
     Goodbye,
     PutObject
 )
+from ldclient.impl.retry import STREAMING_RESET_INTERVAL
 from ldclient.impl.util import _LD_ENVID_HEADER, _LD_FD_FALLBACK_HEADER
 from ldclient.interfaces import (
     ChangeType,
@@ -918,3 +921,96 @@ def test_envid_missing_when_no_headers():
     assert len(updates) == 1
     assert updates[0].state == DataSourceState.VALID
     assert updates[0].environment_id is None
+
+
+class _FrozenClock:
+    """Stands in for the ``time`` module that the retry module reads."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    frozen = _FrozenClock()
+    with mock.patch.object(retry, 'time', frozen):
+        yield frozen
+
+
+def test_reports_reset_threshold_once_on_a_message_after_the_reset_interval(events, clock):  # pylint: disable=redefined-outer-name
+    def actions():
+        # A payload starts healthy operation.
+        yield events[EventName.SERVER_INTENT]
+        yield events[EventName.PAYLOAD_TRANSFERRED]
+        # Two heartbeats arrive after the stream has been healthy for the reset interval.
+        clock.now += STREAMING_RESET_INTERVAL
+        yield events[EventName.HEARTBEAT]
+        yield events[EventName.HEARTBEAT]
+
+    synchronizer = make_streaming_data_source()
+    synchronizer._sse_client_builder = list_sse_client(actions())
+
+    # Run the synchronizer through the actions.
+    updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
+
+    # The payload update does not meet the threshold.
+    assert len(updates) == 2
+    assert updates[0].reset_threshold_met is False
+
+    # The first heartbeat reports the threshold on a valid update with no data.
+    assert updates[1].state == DataSourceState.VALID
+    assert updates[1].reset_threshold_met is True
+    assert updates[1].change_set is None
+
+
+def test_reports_reset_threshold_before_a_failure_after_the_reset_interval(events, clock):  # pylint: disable=redefined-outer-name
+    def actions():
+        # A payload starts healthy operation.
+        yield events[EventName.SERVER_INTENT]
+        yield events[EventName.PAYLOAD_TRANSFERRED]
+        # A normal error arrives after the stream has been healthy for the reset interval.
+        clock.now += STREAMING_RESET_INTERVAL
+        yield Fault(error=HTTPStatusError(500))
+
+    synchronizer = make_streaming_data_source()
+    synchronizer._sse_client_builder = list_sse_client(actions())
+
+    # Run the synchronizer through the actions.
+    updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
+
+    # The threshold that was met before the failure is reported first.
+    assert len(updates) == 3
+    assert updates[1].state == DataSourceState.VALID
+    assert updates[1].reset_threshold_met is True
+
+    # The failure is reported after it.
+    assert updates[2].state == DataSourceState.INTERRUPTED
+
+
+@pytest.mark.parametrize("fault", [Fault(error=HTTPStatusError(500)), Fault(error=None)])
+def test_a_stream_failure_restarts_the_reset_measurement(events, clock, fault):  # pylint: disable=redefined-outer-name
+    def actions():
+        # A payload starts healthy operation.
+        yield events[EventName.SERVER_INTENT]
+        yield events[EventName.PAYLOAD_TRANSFERRED]
+        # The stream fails just before the reset interval.
+        clock.now += STREAMING_RESET_INTERVAL - 1
+        yield fault
+        # A new payload starts healthy operation again.
+        yield events[EventName.SERVER_INTENT]
+        yield events[EventName.PAYLOAD_TRANSFERRED]
+        # A heartbeat arrives just before the reset interval of the new stretch.
+        clock.now += STREAMING_RESET_INTERVAL - 1
+        yield events[EventName.HEARTBEAT]
+
+    synchronizer = make_streaming_data_source()
+    synchronizer._sse_client_builder = list_sse_client(actions())
+
+    # Run the synchronizer through the actions.
+    updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
+
+    # No update reports the threshold, because no healthy stretch lasted the interval.
+    assert not any(u.reset_threshold_met for u in updates)

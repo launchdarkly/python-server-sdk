@@ -24,6 +24,7 @@ from ldclient.impl.datasourcev2.streaming_common import (
     with_fallback_signal
 )
 from ldclient.impl.datasystem import DiagnosticAccumulator, DiagnosticSource
+from ldclient.impl.retry import STREAMING_RESET_INTERVAL, AfterHealthyFor
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
     _LD_FD_FALLBACK_HEADER,
@@ -165,10 +166,20 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
         # or error re-emits the signal and halts the stream, even when that event has no
         # directive header of its own.
         fallback_requested = False
+        # Measures how long the stream has been healthy, for the reset threshold.
+        reset_policy = AfterHealthyFor(STREAMING_RESET_INTERVAL)
+        # True once the current healthy stretch has reported its reset.
+        reset_reported = False
 
         try:
             async for action in self._sse.all:
+                if not reset_reported and reset_policy.is_satisfied():
+                    reset_reported = True
+                    yield Update(state=DataSourceState.VALID, environment_id=envid, reset_threshold_met=True)
+
                 if isinstance(action, Fault):
+                    reset_policy.note_failure()
+                    reset_reported = False
                     # If the SSE client detects the stream has closed, then it will
                     # emit a fault with no-error. We can ignore this since we want
                     # the connection to continue.
@@ -200,6 +211,7 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
                 try:
                     update = process_message(action, change_set_builder, envid)
                     if update is not None:
+                        reset_policy.note_healthy()
                         self._record_stream_init(False)
                         self._connection_attempt_start_time = None
                         if fallback_requested:
@@ -210,6 +222,8 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
                             break
                         yield update
                 except json.decoder.JSONDecodeError as e:
+                    reset_policy.note_failure()
+                    reset_reported = False
                     log.info(
                         "Error while handling stream event; will restart stream: %s", e
                     )
@@ -221,6 +235,8 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
                     if fallback_requested or not should_continue:
                         break
                 except Exception as e:  # pylint: disable=broad-except
+                    reset_policy.note_failure()
+                    reset_reported = False
                     log.info(
                         "Error while handling stream event; will restart stream: %s", e
                     )
