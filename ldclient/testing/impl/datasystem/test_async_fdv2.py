@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Any, AsyncGenerator, Dict, List, Mapping, Optional
+from typing import Any, AsyncGenerator, Dict, List, Mapping, Optional, Union
 
 import pytest
 
@@ -13,7 +13,7 @@ from ldclient.config import (
     DataSourceBuilderConfig,
     DataSystemConfig
 )
-from ldclient.impl.datasystem import DataAvailability
+from ldclient.impl.datasystem import DataAvailability, fdv2_common
 from ldclient.impl.datasystem.async_fdv2 import (
     AsyncFDv2,
     _AsyncFeatureStoreClientWrapper
@@ -40,6 +40,7 @@ from ldclient.interfaces import (
     SelectorStore,
     Update
 )
+from ldclient.testing.test_util import no_retry_jitter
 from ldclient.versioned_data_kind import FEATURES, SEGMENTS, VersionedDataKind
 
 
@@ -79,6 +80,31 @@ class MockAsyncSynchronizerBuilder(DataSourceBuilder):
 
     def build(self, config: DataSourceBuilderConfig):
         return self._sync
+
+
+class _ScriptedAsyncBuilder(DataSourceBuilder):
+    """Builds a synchronizer from each list of updates or exception, repeating the last as many times as needed."""
+
+    def __init__(self, scripts: List[Union[List[Update], Exception]]):
+        self._scripts = scripts
+        self.build_count = 0
+
+    def build(self, _: DataSourceBuilderConfig) -> MockAsyncSynchronizer:
+        script = self._scripts[min(self.build_count, len(self._scripts) - 1)]
+        self.build_count += 1
+        if isinstance(script, Exception):
+            raise script
+        return MockAsyncSynchronizer(script)
+
+
+@pytest.fixture
+def short_park_delays(monkeypatch):
+    """Shortens the park delay to 200 ms and the failover delay to 10 ms, with no jitter."""
+    monkeypatch.setattr(fdv2_common, "EXTENDED_INITIAL_DELAY", 0.2)
+    monkeypatch.setattr(fdv2_common, "EXTENDED_CEILING_DELAY", 0.2)
+    monkeypatch.setattr(fdv2_common, "_FAILOVER_DELAY", 0.01)
+    with no_retry_jitter():
+        yield
 
 
 class MockAsyncInitializer:
@@ -555,30 +581,54 @@ async def _status_reaches(fdv2: AsyncFDv2, state: DataSourceState, timeout: floa
 
 
 @pytest.mark.asyncio
-async def test_async_fdv2_both_synchronizers_fail_transitions_to_off():
-    """Both synchronizers complete without data -> data source goes OFF."""
-    primary = ListAsyncSynchronizer("primary", [])
-    secondary = ListAsyncSynchronizer("secondary", [])
+async def test_async_fdv2_restarts_a_parked_synchronizer(short_park_delays):
+    unexpected = Update(state=DataSourceState.INTERRUPTED, unexpected_failure=True)
+    primary = _ScriptedAsyncBuilder([
+        # The first run reports an unexpected failure.
+        [unexpected],
+        # The run after the park delivers a flag.
+        [_make_valid_update()],
+    ])
+    # Every run of the fallback reports an unexpected failure.
+    fallback = _ScriptedAsyncBuilder([[unexpected]])
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[primary, fallback]))
 
-    data_system_config = DataSystemConfig(
-        initializers=None,
-        synchronizers=[
-            MockAsyncSynchronizerBuilder(primary),  # type: ignore[arg-type]
-            MockAsyncSynchronizerBuilder(secondary),  # type: ignore[arg-type]
-        ],
-    )
+    states: List[DataSourceState] = []
+    fdv2.data_source_status_provider.add_listener(lambda status: states.append(status.state))
+    flag_seen = asyncio.Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
 
-    ready_event = asyncio.Event()
-    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), data_system_config)
-    fdv2.start(ready_event)
+    # Start the data system and wait for the primary to run again after both synchronizers are parked.
+    fdv2.start(asyncio.Event())
+    await asyncio.wait_for(flag_seen.wait(), timeout=2)
 
-    await asyncio.wait_for(ready_event.wait(), timeout=2)
-    await _status_reaches(fdv2, DataSourceState.OFF)
+    # Each synchronizer failed once before the primary ran again.
+    assert primary.build_count == 2
+    assert fallback.build_count == 1
 
-    assert fdv2.data_source_status_provider.status.state == DataSourceState.OFF
-    assert primary.sync_called
-    assert secondary.sync_called
+    # The data system never reported OFF.
+    assert DataSourceState.OFF not in states
+    await fdv2.stop()
 
+
+@pytest.mark.asyncio
+async def test_async_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_delays):
+    builder = _ScriptedAsyncBuilder([
+        # The first build fails.
+        RuntimeError("build failed"),
+        # The build after the park delivers a flag.
+        [_make_valid_update()],
+    ])
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+    flag_seen = asyncio.Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system with a synchronizer whose first build fails.
+    fdv2.start(asyncio.Event())
+
+    # The synchronizer is built again after its park delay and delivers its flag.
+    await asyncio.wait_for(flag_seen.wait(), timeout=2)
+    assert builder.build_count == 2
     await fdv2.stop()
 
 

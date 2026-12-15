@@ -18,7 +18,8 @@ from ldclient.impl.listeners import Listeners
 from ldclient.impl.retry import (
     EXTENDED_CEILING_DELAY,
     EXTENDED_INITIAL_DELAY,
-    backoff_delay
+    backoff_delay,
+    jittered
 )
 from ldclient.impl.rwlock import ReadWriteLock
 from ldclient.impl.util import log, monotonic_seconds
@@ -123,9 +124,9 @@ class ConditionDirective(str, Enum):
     ConditionDirective represents the possible directives that can be returned from a condition check.
     """
 
-    REMOVE = "remove"
+    PARK = "park"
     """
-    REMOVE suggests that the current data source should be permanently removed from consideration.
+    PARK suggests that the current data source should be parked after an unexpected failure.
     """
 
     FALLBACK = "fallback"
@@ -276,6 +277,10 @@ class _SynchronizerList(Generic[T]):
     def reset_current_park_count(self) -> None:
         """Clears the current synchronizer's park count, after it meets its reset threshold."""
         self._slots[self._current].park_count = 0
+
+    def failover_delay(self) -> float:
+        """Returns the jittered wait after a park before another synchronizer starts."""
+        return jittered(_FAILOVER_DELAY)
 
     def earliest_unpark_time(self) -> float:
         """Returns the monotonic time of the earliest unpark. Call it only when every synchronizer is parked."""

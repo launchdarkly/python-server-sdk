@@ -4,7 +4,7 @@ import logging
 import os
 import tempfile
 from threading import Event, Timer
-from typing import List
+from typing import List, Union
 
 import pytest
 from mock import Mock
@@ -17,7 +17,7 @@ from ldclient.config import (
 )
 from ldclient.datasystem import file_ds_builder
 from ldclient.feature_store import InMemoryFeatureStore
-from ldclient.impl.datasystem import DataAvailability
+from ldclient.impl.datasystem import DataAvailability, fdv2_common
 from ldclient.impl.datasystem.fdv2 import FDv2
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
@@ -41,6 +41,7 @@ from ldclient.interfaces import (
     Synchronizer,
     Update
 )
+from ldclient.testing.test_util import no_retry_jitter
 from ldclient.versioned_data_kind import FEATURES
 
 
@@ -77,6 +78,50 @@ class _InitializerBuilder(DataSourceBuilder):  # pylint: disable=too-few-public-
 
     def build(self, config: DataSourceBuilderConfig) -> Initializer:  # pylint: disable=unused-argument
         return self._initializer
+
+
+class _ScriptedSynchronizer(Synchronizer):
+    """A test synchronizer that yields fixed updates, then waits until it is stopped."""
+
+    def __init__(self, updates: List[Update]):
+        self._updates = updates
+        self._stopped = Event()
+
+    @property
+    def name(self) -> str:
+        return "scripted"
+
+    def sync(self, _: SelectorStore):
+        yield from self._updates
+        self._stopped.wait()
+
+    def stop(self):
+        self._stopped.set()
+
+
+class _ScriptedBuilder(DataSourceBuilder):
+    """Builds a synchronizer from each list of updates or exception, repeating the last as many times as needed."""
+
+    def __init__(self, scripts: List[Union[List[Update], Exception]]):
+        self._scripts = scripts
+        self.build_count = 0
+
+    def build(self, _: DataSourceBuilderConfig) -> Synchronizer:
+        script = self._scripts[min(self.build_count, len(self._scripts) - 1)]
+        self.build_count += 1
+        if isinstance(script, Exception):
+            raise script
+        return _ScriptedSynchronizer(script)
+
+
+@pytest.fixture
+def short_park_delays(monkeypatch):
+    """Shortens the park delay to 200 ms and the failover delay to 10 ms, with no jitter."""
+    monkeypatch.setattr(fdv2_common, "EXTENDED_INITIAL_DELAY", 0.2)
+    monkeypatch.setattr(fdv2_common, "EXTENDED_CEILING_DELAY", 0.2)
+    monkeypatch.setattr(fdv2_common, "_FAILOVER_DELAY", 0.01)
+    with no_retry_jitter():
+        yield
 
 
 @pytest.mark.parametrize("with_flag", [False, True])
@@ -286,7 +331,7 @@ def test_fdv2_data_availability_is_refreshed_with_data():
     assert fdv2.target_availability.at_least(DataAvailability.REFRESHED)
 
 
-def test_fdv2_fallsback_to_secondary_synchronizer():
+def test_fdv2_fallsback_to_secondary_synchronizer(short_park_delays):
     mock: Synchronizer = Mock()
     mock.sync.return_value = iter([])  # Empty iterator to simulate no data
     td = TestDataV2.data_source()
@@ -321,30 +366,61 @@ def test_fdv2_fallsback_to_secondary_synchronizer():
     assert changes[1].key == "feature-flag"
 
 
-def test_fdv2_shutdown_down_if_both_synchronizers_fail():
-    mock: Synchronizer = Mock()
-    mock.sync.return_value = iter([])  # Empty iterator to simulate no data
+def test_fdv2_restarts_a_parked_synchronizer(short_park_delays):
+    unexpected = Update(state=DataSourceState.INTERRUPTED, unexpected_failure=True)
+    primary = _ScriptedBuilder([
+        # The first run reports an unexpected failure.
+        [unexpected],
+        # The run after the park delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("restarted-flag", False).change_set)],
+    ])
+    # Every run of the fallback reports an unexpected failure.
+    fallback = _ScriptedBuilder([[unexpected]])
     td = TestDataV2.data_source()
     td.update(td.flag("feature-flag").on(True))
-    data_system_config = DataSystemConfig(
-        initializers=[td.builder],
-        synchronizers=[MockDataSourceBuilder(mock), MockDataSourceBuilder(mock)],  # Both synchronizers fail
-    )
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=[td.builder], synchronizers=[primary, fallback]))
 
-    changed = Event()
+    states: List[DataSourceState] = []
+    fdv2.data_source_status_provider.add_listener(lambda status: states.append(status.state))
+    restarted = Event()
 
-    def listener(status: DataSourceStatus):
-        if status.state == DataSourceState.OFF:
-            changed.set()
+    def listener(flag_change: FlagChange):
+        if flag_change.key == "restarted-flag":
+            restarted.set()
 
-    set_on_ready = Event()
-    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
-    fdv2.data_source_status_provider.add_listener(listener)
-    fdv2.start(set_on_ready)
-    assert set_on_ready.wait(1), "Data system did not become ready in time"
+    fdv2.flag_change_listeners.add(listener)
 
-    assert changed.wait(1), "Data system did not shut down in time"
-    assert fdv2.data_source_status_provider.status.state == DataSourceState.OFF
+    # Start the data system and wait for the primary to run again after both synchronizers are parked.
+    fdv2.start(Event())
+    assert restarted.wait(2), "The parked primary synchronizer did not run again"
+
+    # Each synchronizer failed once before the primary ran again.
+    assert primary.build_count == 2
+    assert fallback.build_count == 1
+
+    # The data system never reported OFF.
+    assert DataSourceState.OFF not in states
+    fdv2.stop()
+
+
+def test_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_delays):
+    builder = _ScriptedBuilder([
+        # The first build fails.
+        RuntimeError("build failed"),
+        # The build after the park delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("built-flag", False).change_set)],
+    ])
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system with a synchronizer whose first build fails.
+    fdv2.start(Event())
+
+    # The synchronizer is built again after its park delay and delivers its flag.
+    assert flag_seen.wait(2), "The synchronizer was not built again after it failed to build"
+    assert builder.build_count == 2
+    fdv2.stop()
 
 
 def test_fdv2_falls_back_to_fdv1_on_polling_error_with_header():

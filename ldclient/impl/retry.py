@@ -152,15 +152,18 @@ class AfterConsecutiveSuccesses(ResetPolicy):
         return self._successes >= self._count
 
 
+def jittered(delay: float) -> float:
+    """Returns ``delay`` less a random jitter of up to half of it."""
+    return delay - random.random() * delay / 2
+
+
 def backoff_delay(min_delay: float, max_delay: float, attempts: int) -> float:
     """
     Returns the wait before a retry: ``min_delay * 2 ** (attempts - 1)``, no
     greater than ``max_delay``, less a random jitter of up to half of it.
     """
     exponent = min(max(attempts - 1, 0), _MAX_BACKOFF_EXPONENT)
-    delay = min(min_delay * (2**exponent), max_delay)
-    jitter = random.random() * delay / 2
-    return delay - jitter
+    return jittered(min(min_delay * (2**exponent), max_delay))
 
 
 class RetryState:
