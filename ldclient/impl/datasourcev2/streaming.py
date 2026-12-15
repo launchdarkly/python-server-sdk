@@ -202,9 +202,8 @@ class StreamingDataSource(Synchronizer, DiagnosticSource):
                 if update is not None:
                     yield with_fallback_signal(update, fallback_requested)
 
-                # The FDv1 Fallback Directive is one-way and terminal: if it
-                # was latched on a prior Start, we must not keep retrying the
-                # FDv2 endpoint even when the failure itself looks recoverable.
+                # Once the FDv1 Fallback Directive is latched, do not retry the
+                # FDv2 endpoint, even when the failure itself looks recoverable.
                 if fallback_requested or not should_continue:
                     break
                 continue

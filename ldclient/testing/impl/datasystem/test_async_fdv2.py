@@ -654,6 +654,35 @@ async def test_async_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_de
 
 
 @pytest.mark.asyncio
+async def test_async_fdv2_reset_threshold_resets_the_park_delay(monkeypatch):
+    # The park delay starts at 50 ms and doubles with each park, up to the default ceiling.
+    monkeypatch.setattr(fdv2_common, "EXTENDED_INITIAL_DELAY", 0.05)
+    monkeypatch.setattr(fdv2_common, "_FAILOVER_DELAY", 0.01)
+    # Each of the first six runs meets its reset threshold, then reports an unexpected failure.
+    failing_run = [
+        Update(state=DataSourceState.VALID, reset_threshold_met=True),
+        Update(state=DataSourceState.INTERRUPTED, unexpected_failure=True),
+    ]
+    builder = _ScriptedAsyncBuilder([failing_run] * 6 + [
+        # The seventh run delivers a flag.
+        [_make_valid_update()],
+    ])
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+    flag_seen = asyncio.Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the seventh run.
+    with no_retry_jitter():
+        fdv2.start(asyncio.Event())
+        # Each park lasts 50 ms. Without the resets, the six parks would last over 3 seconds.
+        await asyncio.wait_for(flag_seen.wait(), timeout=2)
+
+    # The synchronizer ran seven times.
+    assert builder.build_count == 7
+    await fdv2.stop()
+
+
+@pytest.mark.asyncio
 async def test_async_fdv2_initializer_header_fallback_engages_fdv1():
     """An initializer error carrying X-LD-FD-Fallback engages the FDv1
     fallback synchronizer, and the configured FDv2 synchronizer must not run."""
@@ -798,7 +827,7 @@ async def test_async_fdv2_returns_from_fdv1_when_the_fallback_ttl_ends(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_async_fdv2_falls_back_when_the_fallback_condition_is_met(monkeypatch):
+async def test_async_fdv2_falls_back_to_the_next_synchronizer(monkeypatch):
     monkeypatch.setattr("ldclient.impl.datasystem.async_fdv2._CONDITION_CHECK_INTERVAL", 0.05)
     # Each read of the clock is 11 seconds later, past the 10 seconds a synchronizer has to initialize.
     monkeypatch.setattr(fdv2_common, "monotonic_seconds", _SteppingClock(11))
@@ -816,6 +845,33 @@ async def test_async_fdv2_falls_back_when_the_fallback_condition_is_met(monkeypa
 
     # Each synchronizer ran once.
     assert primary.build_count == 1
+    assert fallback.build_count == 1
+    await fdv2.stop()
+
+
+@pytest.mark.asyncio
+async def test_async_fdv2_recovers_to_the_primary(monkeypatch):
+    monkeypatch.setattr("ldclient.impl.datasystem.async_fdv2._CONDITION_CHECK_INTERVAL", 0.05)
+    # Each read of the clock is 301 seconds later, past the 5 minutes of health that recovery needs.
+    monkeypatch.setattr(fdv2_common, "monotonic_seconds", _SteppingClock(301))
+    primary = _ScriptedAsyncBuilder([
+        # The first run reports a normal failure and keeps running.
+        [Update(state=DataSourceState.INTERRUPTED)],
+        # The run after recovery delivers a flag.
+        [_make_valid_update()],
+    ])
+    # The fallback is healthy.
+    fallback = _ScriptedAsyncBuilder([[Update(state=DataSourceState.VALID)]])
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[primary, fallback]))
+    flag_seen = asyncio.Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the recovery condition to return it to the primary.
+    fdv2.start(asyncio.Event())
+    await asyncio.wait_for(flag_seen.wait(), timeout=2)
+
+    # The fallback ran once, and the primary ran again after it.
+    assert primary.build_count == 2
     assert fallback.build_count == 1
     await fdv2.stop()
 

@@ -444,6 +444,34 @@ def test_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_delays):
     fdv2.stop()
 
 
+def test_fdv2_reset_threshold_resets_the_park_delay(monkeypatch):
+    # The park delay starts at 50 ms and doubles with each park, up to the default ceiling.
+    monkeypatch.setattr(fdv2_common, "EXTENDED_INITIAL_DELAY", 0.05)
+    monkeypatch.setattr(fdv2_common, "_FAILOVER_DELAY", 0.01)
+    # Each of the first six runs meets its reset threshold, then reports an unexpected failure.
+    failing_run = [
+        Update(state=DataSourceState.VALID, reset_threshold_met=True),
+        Update(state=DataSourceState.INTERRUPTED, unexpected_failure=True),
+    ]
+    builder = _ScriptedBuilder([failing_run] * 6 + [
+        # The seventh run delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("restarted-flag", False).change_set)],
+    ])
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the seventh run.
+    with no_retry_jitter():
+        fdv2.start(Event())
+        # Each park lasts 50 ms. Without the resets, the six parks would last over 3 seconds.
+        assert flag_seen.wait(2), "The park delay was not reset"
+
+    # The synchronizer ran seven times.
+    assert builder.build_count == 7
+    fdv2.stop()
+
+
 def test_fdv2_falls_back_to_fdv1_on_polling_error_with_header():
     """
     Test that FDv2 falls back to FDv1 when polling receives an error response
@@ -989,7 +1017,7 @@ def test_fdv2_returns_from_fdv1_when_the_fallback_ttl_ends(monkeypatch):
     fdv2.stop()
 
 
-def test_fdv2_falls_back_when_the_fallback_condition_is_met(monkeypatch):
+def test_fdv2_falls_back_to_the_next_synchronizer(monkeypatch):
     monkeypatch.setattr("ldclient.impl.datasystem.fdv2._CONDITION_CHECK_INTERVAL", 0.05)
     # Each read of the clock is 11 seconds later, past the 10 seconds a synchronizer has to initialize.
     monkeypatch.setattr(fdv2_common, "monotonic_seconds", _SteppingClock(11))
@@ -1009,6 +1037,32 @@ def test_fdv2_falls_back_when_the_fallback_condition_is_met(monkeypatch):
 
     # Each synchronizer ran once.
     assert primary.build_count == 1
+    assert fallback.build_count == 1
+    fdv2.stop()
+
+
+def test_fdv2_recovers_to_the_primary(monkeypatch):
+    monkeypatch.setattr("ldclient.impl.datasystem.fdv2._CONDITION_CHECK_INTERVAL", 0.05)
+    # Each read of the clock is 301 seconds later, past the 5 minutes of health that recovery needs.
+    monkeypatch.setattr(fdv2_common, "monotonic_seconds", _SteppingClock(301))
+    primary = _ScriptedBuilder([
+        # The first run reports a normal failure and keeps running.
+        [Update(state=DataSourceState.INTERRUPTED)],
+        # The run after recovery delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("primary-flag", False).change_set)],
+    ])
+    # The fallback is healthy.
+    fallback = _ScriptedBuilder([[Update(state=DataSourceState.VALID)]])
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[primary, fallback]))
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the recovery condition to return it to the primary.
+    fdv2.start(Event())
+    assert flag_seen.wait(2), "The data system did not return to the primary"
+
+    # The fallback ran once, and the primary ran again after it.
+    assert primary.build_count == 2
     assert fallback.build_count == 1
     fdv2.stop()
 
