@@ -91,6 +91,7 @@ def status():
             'flag-overrides',
             'retry-conformance-fdv1-streaming',
             'retry-conformance-fdv1-polling',
+            'retry-conformance-fdv2',
             'service-endpoints',
             'wrapper',
             'http-proxy',
