@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://docs.launchdarkly.com/sdk/server-side/python"
+Homepage = "https://launchdarkly.com/docs/sdk/server-side/python?utm_source=pypi&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_pypi"
 Repository = "https://github.com/launchdarkly/python-server-sdk"
 Documentation = "https://launchdarkly-python-sdk.readthedocs.io/en/latest/"
 

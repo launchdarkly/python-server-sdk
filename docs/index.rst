@@ -6,11 +6,11 @@
 LaunchDarkly Python SDK
 =======================
 
-This is the API reference for the `LaunchDarkly <https://launchdarkly.com/>`_ SDK for Python.
+This is the API reference for the `LaunchDarkly <https://launchdarkly.com/?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_docs>`_ SDK for Python.
 
 The latest version of the SDK can be found on `PyPI <https://pypi.org/project/launchdarkly-server-sdk/>`_, and the source code is on `GitHub <https://github.com/launchdarkly/python-server-sdk>`_.
 
-For more information, see LaunchDarkly's `Quickstart <https://docs.launchdarkly.com/home>`_ and `SDK Reference Guide <https://docs.launchdarkly.com/sdk/server-side/python>`_.
+For more information, see LaunchDarkly's `Quickstart <https://launchdarkly.com/docs/home?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_docs>`_ and `SDK Reference Guide <https://launchdarkly.com/docs/sdk/server-side/python?utm_source=github&utm_medium=sdk_readme&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_docs>`_.
 
 Any types, functions, or constants that are not specifically described in this API reference should be considered implementation details that are not supported for external use; LaunchDarkly reserves the right to change them at any time and application code should not rely on them.
 

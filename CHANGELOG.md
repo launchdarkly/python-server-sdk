@@ -465,7 +465,7 @@ This release introduces the ability to enable compression of event payloads. Whe
 ## [9.0.0] - 2023-10-17
 The latest version of this SDK supports the ability to manage migrations or modernizations, using migration flags. You might use this functionality if you are optimizing queries, upgrading to new tech stacks, migrating from one database to another, or other similar technology changes. Migration flags are part of LaunchDarkly's Early Access Program. This feature is available to all LaunchDarkly customers but may undergo additional changes before it is finalized.
 
-For detailed information about this version, refer to the list below. For information on how to upgrade from the previous version, read the [migration guide](https://docs.launchdarkly.com/sdk/server-side/python/migration-8-to-9).
+For detailed information about this version, refer to the list below. For information on how to upgrade from the previous version, read the [migration guide](https://launchdarkly.com/docs/sdk/server-side/python/migration-8-to-9?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_changelog).
 
 ### Added:
 - A new `Migrator` type which provides an out-of-the-box configurable migration framework.
@@ -476,14 +476,14 @@ For detailed information about this version, refer to the list below. For inform
 
 ### Removed:
 - Python 3.7 support was removed.
-- The legacy user format for contexts is no longer supported.  To learn more, read the [Contexts documentation](https://docs.launchdarkly.com/guides/flags/intro-contexts).
+- The legacy user format for contexts is no longer supported.  To learn more, read the [Contexts documentation](https://launchdarkly.com/docs/home/flags/contexts/intro?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_changelog).
 - Methods which originally took a `Context` or a `dict` now only accept a `Context`.
 - Previously deprecated config options `user_cache_size`, `user_cache_time`, `user_keys_capacity`, `user_keys_flush_interval`, and `private_attribute_names` have been removed.
 - Previously deprecated test data flag builder method `variation_for_all_users` has been removed.
 
 ## [8.2.0] - 2023-10-17
 ### Deprecated:
-- Creating an `LDContext` using the legacy user format has been deprecated and will be removed in the next major release. To learn more, read the [Contexts documentation](https://docs.launchdarkly.com/guides/flags/intro-contexts).
+- Creating an `LDContext` using the legacy user format has been deprecated and will be removed in the next major release. To learn more, read the [Contexts documentation](https://launchdarkly.com/docs/home/flags/contexts/intro?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_changelog).
 - Providing client methods `track`, `identify`, `variation`, `variation_detail`, `all_flags_state`, and `secure_mode_hash` with a context dictionary is deprecated. In the next major release, a `Context` will be required.
 
 ## [8.1.7] - 2023-10-05
@@ -529,7 +529,7 @@ For detailed information about this version, refer to the list below. For inform
 ## [8.0.0] - 2022-12-30
 The latest version of this SDK supports LaunchDarkly's new custom contexts feature. Contexts are an evolution of a previously-existing concept, "users." Contexts let you create targeting rules for feature flags based on a variety of different information, including attributes pertaining to users, organizations, devices, and more. You can even combine contexts to create "multi-contexts." 
 
-For detailed information about this version, please refer to the list below. For information on how to upgrade from the previous version, please read the [migration guide](https://docs.launchdarkly.com/sdk/server-side/python/migration-7-to-8).
+For detailed information about this version, please refer to the list below. For information on how to upgrade from the previous version, please read the [migration guide](https://launchdarkly.com/docs/sdk/server-side/python/migration-7-to-8?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_changelog).
 
 ### Added:
 - In `ldclient`, the `Context` type defines the new context model.
@@ -600,7 +600,7 @@ For detailed information about this version, please refer to the list below. For
 
 ## [7.3.0] - 2021-12-10
 ### Added:
-- The SDK now supports evaluation of Big Segments. See: https://docs.launchdarkly.com/home/users/big-segments
+- The SDK now supports evaluation of Big Segments. See: https://launchdarkly.com/docs/home/flags/synced-segments?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_changelog
 
 ## [7.2.1] - 2021-12-03
 ### Changed:
@@ -776,11 +776,11 @@ Note that starting with this release, generated API documentation is available o
 
 ## [6.8.0] - 2019-01-31
 ### Added:
-- It is now possible to use Consul as a persistent feature store, similar to the existing Redis and DynamoDB integrations. See `Consul` in `ldclient.integrations`, and the reference guide for ["Storing data"](https://docs.launchdarkly.com/sdk/features/storing-data#python).
+- It is now possible to use Consul as a persistent feature store, similar to the existing Redis and DynamoDB integrations. See `Consul` in `ldclient.integrations`, and the reference guide for ["Storing data"](https://launchdarkly.com/docs/sdk/features/storing-data?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_changelog#python).
 
 ## [6.7.0] - 2019-01-15
 ### Added:
-- It is now possible to use DynamoDB as a persistent feature store, similar to the existing Redis integration. See `DynamoDB` in `ldclient.integrations`, and the reference guide to ["Storing data"](https://docs.launchdarkly.com/sdk/features/storing-data#python).
+- It is now possible to use DynamoDB as a persistent feature store, similar to the existing Redis integration. See `DynamoDB` in `ldclient.integrations`, and the reference guide to ["Storing data"](https://launchdarkly.com/docs/sdk/features/storing-data?utm_source=github&utm_medium=sdk_changelog&utm_campaign=devrel&utm_term=python_server_sdk&utm_content=python_server_sdk_changelog#python).
 - The new class `CacheConfig` (in `ldclient.feature_store`) encapsulates all the parameters that control local caching in database feature stores. This takes the place of the `expiration` and `capacity` parameters that are in the deprecated `RedisFeatureStore` constructor; it can be used with DynamoDB and any other database integrations in the future, and if more caching options are added to `CacheConfig` they will be automatically supported in all of the feature stores.
 
 ### Deprecated:
