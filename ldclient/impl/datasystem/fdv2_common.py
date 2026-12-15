@@ -9,11 +9,17 @@ enum.
 import time
 from copy import copy
 from enum import Enum
-from typing import Callable, Optional, Tuple
+from typing import Callable, Generic, List, Optional, Tuple, TypeVar
 
+from ldclient.config import DataSourceBuilder
 from ldclient.impl.datasystem import DataAvailability, DiagnosticAccumulator
 from ldclient.impl.datasystem.store import _StoreBase
 from ldclient.impl.listeners import Listeners
+from ldclient.impl.retry import (
+    EXTENDED_CEILING_DELAY,
+    EXTENDED_INITIAL_DELAY,
+    backoff_delay
+)
 from ldclient.impl.rwlock import ReadWriteLock
 from ldclient.impl.util import log, monotonic_seconds
 from ldclient.interfaces import (
@@ -25,6 +31,9 @@ from ldclient.interfaces import (
     DataStoreStatusProvider,
     FeatureStore
 )
+
+# The wait after a park before another synchronizer starts, in seconds, before jitter.
+_FAILOVER_DELAY = 1.0
 
 
 class DataSourceStatusProviderImpl(DataSourceStatusProvider):
@@ -201,6 +210,94 @@ def recovery_condition(status: DataSourceStatus, seconds_in_state: float) -> boo
     )
 
     return healthy_for_too_long
+
+
+T = TypeVar("T")
+
+
+class _SynchronizerSlot(Generic[T]):
+    """One configured synchronizer and its parking state."""
+
+    def __init__(self, builder: DataSourceBuilder[T]):
+        self.builder = builder
+        # The monotonic time at which the synchronizer stops being parked, or None if it is not parked.
+        self.unpark_time: Optional[float] = None
+        # The number of unexpected failures since the synchronizer last met its reset threshold.
+        self.park_count = 0
+
+
+class _SynchronizerList(Generic[T]):
+    """
+    The configured synchronizers in preference order, their parking state, and which one is
+    current. Use it from a single thread or task.
+    """
+
+    def __init__(self, builders: List[DataSourceBuilder[T]]):
+        self._slots = [_SynchronizerSlot(builder) for builder in builders]
+        # The index of the current synchronizer, or -1 if there is none.
+        self._current = -1
+
+    @property
+    def current_index(self) -> int:
+        """The index of the current synchronizer, or -1 if there is none."""
+        return self._current
+
+    @property
+    def current_builder(self) -> DataSourceBuilder[T]:
+        """The builder of the current synchronizer."""
+        return self._slots[self._current].builder
+
+    def reset(self) -> None:
+        """Clears the current synchronizer, so that :meth:`next` selects the most-preferred eligible one."""
+        self._current = -1
+
+    def next(self) -> bool:
+        """
+        Makes the first eligible synchronizer after the current one current, wrapping around to
+        the start of the list. Returns False, and clears the current synchronizer, if none is eligible.
+        """
+        self._unpark_expired()
+        for offset in range(1, len(self._slots) + 1):
+            index = (self._current + offset) % len(self._slots)
+            if self._slots[index].unpark_time is None:
+                self._current = index
+                return True
+        self._current = -1
+        return False
+
+    def park_current(self) -> float:
+        """Parks the current synchronizer after an unexpected failure. Returns the delay until it unparks."""
+        slot = self._slots[self._current]
+        slot.park_count += 1
+        delay = backoff_delay(EXTENDED_INITIAL_DELAY, EXTENDED_CEILING_DELAY, slot.park_count)
+        slot.unpark_time = monotonic_seconds() + delay
+        return delay
+
+    def reset_current_park_count(self) -> None:
+        """Clears the current synchronizer's park count, after it meets its reset threshold."""
+        self._slots[self._current].park_count = 0
+
+    def earliest_unpark_time(self) -> float:
+        """Returns the monotonic time of the earliest unpark. Call it only when every synchronizer is parked."""
+        return min(slot.unpark_time for slot in self._slots if slot.unpark_time is not None)
+
+    def has_more_preferred_eligible(self) -> bool:
+        """Returns True if a synchronizer before the current one is eligible."""
+        self._unpark_expired()
+        return any(slot.unpark_time is None for slot in self._slots[:self._current])
+
+    def has_other_eligible(self) -> bool:
+        """Returns True if a synchronizer other than the current one is eligible."""
+        self._unpark_expired()
+        return any(slot.unpark_time is None for index, slot in enumerate(self._slots) if index != self._current)
+
+    def _unpark_expired(self) -> None:
+        """Clears the park of each synchronizer whose unpark time has passed."""
+        now = monotonic_seconds()
+        for index, slot in enumerate(self._slots):
+            if slot.unpark_time is not None and now >= slot.unpark_time:
+                slot.unpark_time = None
+                log.info("Synchronizer at index %d is eligible to run again", index)
 
 
 class _FDv2Base:
