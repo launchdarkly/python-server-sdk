@@ -296,6 +296,10 @@ class FlagBuilderV2:
 
             td.flag('new-flag').variations('red', 'green', 'blue')
 
+        The flag data keeps references to list and dictionary values. It does not copy them. Do not
+        modify a value after you pass it to this method. A change to it also changes the flag data,
+        so evaluations return the changed value.
+
         :param variations: the desired variations
         :return: the flag builder
         """
@@ -330,6 +334,10 @@ class FlagBuilderV2:
         a single variation, which is this value, and to return the same variation
         regardless of whether targeting is on or off. Any existing targets or rules
         are removed.
+
+        The flag data keeps references to list and dictionary values. It does not copy them. Do not
+        modify a value after you pass it to this method. A change to it also changes the flag data,
+        so evaluations return the changed value.
 
         :param value the desired value to be returned for all users
         :return the flag builder
