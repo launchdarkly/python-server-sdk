@@ -52,7 +52,8 @@ def fallback_directive_from_headers(headers: Optional[Mapping]) -> Tuple[bool, O
     Returns whether the headers carry the FDv1 Fallback Directive, and the directive's Fallback TTL in seconds.
     The TTL is None if there is no directive, or if the TTL header is missing or not a whole number.
     """
-    if headers is None or headers.get(_LD_FD_FALLBACK_HEADER) != 'true':
+    directive = headers.get(_LD_FD_FALLBACK_HEADER) if headers is not None else None
+    if directive is None or directive.lower() != 'true':
         return False, None
     value = headers.get(_LD_FD_FALLBACK_TTL_HEADER)
     if value is None:

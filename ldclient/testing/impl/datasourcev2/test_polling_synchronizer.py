@@ -442,6 +442,7 @@ def test_envid_from_fallback_headers():
 
 @pytest.mark.parametrize("headers, expected_fallback, expected_ttl", [
     ({_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '30'}, True, 30),
+    ({_LD_FD_FALLBACK_HEADER: 'TRUE', _LD_FD_FALLBACK_TTL_HEADER: '30'}, True, 30),
     ({_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '1.5'}, True, None),
     ({_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: 'soon'}, True, None),
     ({_LD_FD_FALLBACK_HEADER: 'true'}, True, None),
