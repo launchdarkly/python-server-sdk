@@ -545,29 +545,34 @@ def test_envid_from_generic_error_with_headers():
     assert valid.state == DataSourceState.VALID
 
 
-def test_synchronizer_generic_error_with_fallback_header_halts():
-    """A non-HTTP error (e.g. malformed JSON) carrying X-LD-FD-Fallback: true
-    must halt the synchronizer and emit INTERRUPTED + fallback_to_fdv1=True
-    rather than retrying the FDv2 endpoint."""
+def test_synchronizer_generic_error_with_fallback_header_keeps_polling():
+    # The first poll fails with a non-HTTP error, such as malformed JSON, that carries the directive.
     headers_error = {
         _LD_ENVID_HEADER: 'test-env-generic',
         _LD_FD_FALLBACK_HEADER: 'true',
     }
     _failure = _Fail(error="malformed body", headers=headers_error)
+    # The second poll succeeds.
+    success: PollingResult = _Success(value=(ChangeSetBuilder.no_changes(), {}))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01,
-        requester=ListBasedRequester(results=iter([_failure])),
+        requester=ListBasedRequester(results=iter([_failure, success])),
     )
-    updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
+    sync = synchronizer.sync(MockSelectorStore(Selector.no_selector()))
 
-    assert len(updates) == 1
-    assert updates[0].state == DataSourceState.INTERRUPTED
-    assert updates[0].unexpected_failure is False
-    assert updates[0].fallback_to_fdv1 is True
-    assert updates[0].environment_id == 'test-env-generic'
-    assert updates[0].error is not None
-    assert updates[0].error.kind == DataSourceErrorKind.NETWORK_ERROR
+    # The first update reports the failure and carries the directive.
+    interrupted = next(sync)
+    assert interrupted.state == DataSourceState.INTERRUPTED
+    assert interrupted.unexpected_failure is False
+    assert interrupted.fallback_to_fdv1 is True
+    assert interrupted.environment_id == 'test-env-generic'
+    assert interrupted.error is not None
+    assert interrupted.error.kind == DataSourceErrorKind.NETWORK_ERROR
+
+    # The synchronizer keeps polling after the directive.
+    valid = next(sync)
+    assert valid.state == DataSourceState.VALID
 
 
 class RaisingThenListBasedRequester(ListBasedRequester):

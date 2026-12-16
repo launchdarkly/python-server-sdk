@@ -259,7 +259,7 @@ def map_polling_result(
                 environment_id=envid,
                 unexpected_failure=unexpected,
             )
-            action = PollAction.BREAK if fallback or unexpected else PollAction.WAIT_CONTINUE
+            action = PollAction.BREAK if unexpected else PollAction.WAIT_CONTINUE
             return PollDecision(update, action)
 
         error_info = DataSourceErrorInfo(
@@ -269,23 +269,11 @@ def map_polling_result(
             message=result.error,
         )
 
-        # Even a non-HTTP error (e.g. malformed JSON) can carry the fallback
-        # header. If so, halt rather than retrying the FDv2 endpoint.
-        if fallback:
-            return PollDecision(
-                Update(
-                    state=DataSourceState.INTERRUPTED,
-                    error=error_info,
-                    fallback_to_fdv1=True,
-                    environment_id=envid,
-                ),
-                PollAction.BREAK,
-            )
-
         return PollDecision(
             Update(
                 state=DataSourceState.INTERRUPTED,
                 error=error_info,
+                fallback_to_fdv1=bool(fallback),
                 environment_id=envid,
             ),
             PollAction.WAIT_BREAK_IF_SET,

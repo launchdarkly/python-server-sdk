@@ -4,6 +4,7 @@ import logging
 import os
 import tempfile
 import time
+from itertools import chain, repeat
 from threading import Event, Timer
 from typing import List, Union
 
@@ -18,11 +19,13 @@ from ldclient.config import (
 )
 from ldclient.datasystem import file_ds_builder
 from ldclient.feature_store import InMemoryFeatureStore
+from ldclient.impl.datasourcev2.polling import PollingDataSource
 from ldclient.impl.datasystem import DataAvailability, fdv2_common
 from ldclient.impl.datasystem.fdv2 import FDv2
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
     _LD_FD_FALLBACK_HEADER,
+    UnsuccessfulResponseException,
     _Fail,
     _Success
 )
@@ -41,6 +44,9 @@ from ldclient.interfaces import (
     SelectorStore,
     Synchronizer,
     Update
+)
+from ldclient.testing.impl.datasourcev2.test_polling_synchronizer import (
+    ListBasedRequester
 )
 from ldclient.testing.test_util import no_retry_jitter
 from ldclient.versioned_data_kind import FEATURES
@@ -989,6 +995,29 @@ def test_fdv2_keeps_fdv1_running_on_a_repeated_directive():
 
     # The FDv1 fallback kept running instead of being restarted.
     assert fdv1.build_count == 1
+    fdv2.stop()
+
+
+def test_fdv2_keeps_fdv1_polling_after_a_directive_on_an_error():
+    # The primary requests a fallback to FDv1.
+    primary = _ScriptedBuilder([[Update(state=DataSourceState.INTERRUPTED, fallback_to_fdv1=True)]])
+    requester = ListBasedRequester(results=chain(
+        # The first FDv1 poll fails with a 503 that carries another directive.
+        [_Fail(error="error", exception=UnsuccessfulResponseException(503), headers={_LD_FD_FALLBACK_HEADER: 'true'})],
+        # Every later poll delivers a flag.
+        repeat(_Success(value=(_basis_with_one_flag("fdv1-flag", False).change_set, {}))),
+    ))
+    fdv1 = MockDataSourceBuilder(PollingDataSource(poll_interval=0.01, requester=requester))
+    data_system_config = DataSystemConfig(initializers=None, synchronizers=[primary], fdv1_fallback_synchronizer=fdv1)
+    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the FDv1 fallback to deliver its flag.
+    fdv2.start(Event())
+
+    # The FDv1 fallback kept polling after the directive instead of being parked.
+    assert flag_seen.wait(2), "The FDv1 fallback did not poll again after the directive"
     fdv2.stop()
 
 
