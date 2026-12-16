@@ -203,6 +203,31 @@ async def test_goodbye_is_ignored():
 
 
 @pytest.mark.asyncio
+async def test_goodbye_with_fallback_ttl_halts_with_directive():
+    src = make_streaming_data_source()
+
+    actions = [
+        # A goodbye that carries the fallback directive.
+        Event(event=EventName.GOODBYE, data=json.dumps({"reason": "test reason", "protocolFallbackTTL": 60})),
+        # A payload that must not be processed after the directive.
+        server_intent_event(IntentCode.TRANSFER_FULL),
+        put_object_event("flag-1"),
+        payload_transferred_event(),
+    ]
+
+    # Run the synchronizer through the actions.
+    updates = await collect_updates(src, actions)
+
+    # The payload after the goodbye produces no update.
+    assert len(updates) == 1
+
+    # The goodbye's update is interrupted and carries the directive and its TTL.
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].fallback_to_fdv1 is True
+    assert updates[0].fallback_ttl == 60
+
+
+@pytest.mark.asyncio
 async def test_error_resets_changeset():
     src = make_streaming_data_source()
 

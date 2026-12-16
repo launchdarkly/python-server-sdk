@@ -226,10 +226,9 @@ class StreamingDataSource(Synchronizer, DiagnosticSource):
                     reset_policy.note_healthy()
                     self._record_stream_init(False)
                     self._connection_attempt_start_time = None
-                    if fallback_requested:
-                        # The completed update is the natural moment to honor
-                        # the latched directive: yield once with the signal,
-                        # then halt — the consumer will switch to FDv1.
+                    if fallback_requested or update.fallback_to_fdv1:
+                        # An update that carries a directive, or completes a payload after one was
+                        # latched, ends the stream: yield it once, then halt so the consumer switches to FDv1.
                         yield with_fallback_signal(update, fallback_requested, fallback_ttl)
                         break
                     yield update

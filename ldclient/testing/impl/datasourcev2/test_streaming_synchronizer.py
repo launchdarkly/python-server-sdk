@@ -401,6 +401,39 @@ def test_swallows_goodbye(events):  # pylint: disable=redefined-outer-name
     assert updates[0].change_set.intent_code == IntentCode.TRANSFER_FULL
 
 
+@pytest.mark.parametrize("ttl, expected_ttl", [
+    (60, 60),
+    (1.5, 1.5),
+    ("soon", None),
+])
+def test_goodbye_with_fallback_ttl_halts_with_directive(events, ttl, expected_ttl):
+    goodbye_event = Event(
+        event=EventName.GOODBYE,
+        data=json.dumps({"reason": "test reason", "protocolFallbackTTL": ttl}),
+    )
+    builder = list_sse_client(
+        [
+            events[EventName.SERVER_INTENT],
+            goodbye_event,
+            events[EventName.PAYLOAD_TRANSFERRED],
+        ]
+    )
+
+    synchronizer = make_streaming_data_source()
+    synchronizer._sse_client_builder = builder
+
+    # Run the synchronizer until the goodbye stops it.
+    updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
+
+    # The payload after the goodbye produces no update.
+    assert len(updates) == 1
+
+    # The goodbye's update is interrupted and carries the directive and its TTL.
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].fallback_to_fdv1 is True
+    assert updates[0].fallback_ttl == expected_ttl
+
+
 def test_swallows_heartbeat(events):  # pylint: disable=redefined-outer-name
     builder = list_sse_client(
         [

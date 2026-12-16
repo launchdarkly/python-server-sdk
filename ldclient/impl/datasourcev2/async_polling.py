@@ -7,7 +7,7 @@ import json
 from abc import abstractmethod
 from collections import namedtuple
 from dataclasses import replace
-from typing import AsyncGenerator, Mapping, Optional, Protocol, Tuple
+from typing import AsyncGenerator, Optional, Protocol
 from urllib import parse
 
 from ldclient.config import (
@@ -22,6 +22,7 @@ from ldclient.impl.datasource.async_feature_requester import (
 )
 from ldclient.impl.datasourcev2.polling_common import (
     PollAction,
+    PollingResponse,
     fdv1_polling_payload_to_changeset,
     map_polling_result,
     polling_payload_to_changeset,
@@ -41,7 +42,6 @@ from ldclient.interfaces import (
     AsyncInitializer,
     AsyncSynchronizer,
     BasisResult,
-    ChangeSet,
     ChangeSetBuilder,
     DataSourceState,
     Selector,
@@ -52,7 +52,7 @@ from ldclient.interfaces import (
 FDV2_POLLING_ENDPOINT = "/sdk/poll"
 
 
-PollingResult = _Result[Tuple[ChangeSet, Mapping], str]
+PollingResult = _Result[PollingResponse, str]
 
 
 class AsyncRequester(Protocol):  # pylint: disable=too-few-public-methods
@@ -68,7 +68,7 @@ class AsyncRequester(Protocol):  # pylint: disable=too-few-public-methods
     async def fetch(self, selector: Optional[Selector]) -> PollingResult:
         """
         Fetches the data for the given selector.
-        Returns a Result containing a tuple of ChangeSet and any request headers,
+        Returns a Result containing a PollingResponse,
         or an error if the data could not be retrieved.
         """
         raise NotImplementedError
@@ -196,7 +196,7 @@ class AiohttpPollingRequester(AsyncRequester):
     async def fetch(self, selector: Optional[Selector]) -> PollingResult:
         """
         Fetches the data for the given selector.
-        Returns a Result containing a tuple of ChangeSet and any request headers,
+        Returns a Result containing a PollingResponse,
         or an error if the data could not be retrieved.
         """
         query_params = {}
@@ -231,7 +231,7 @@ class AiohttpPollingRequester(AsyncRequester):
             )
 
         if response.status == 304:
-            return _Success(value=(ChangeSetBuilder.no_changes(), headers))
+            return _Success(value=PollingResponse(ChangeSetBuilder.no_changes(), headers))
 
         data = json.loads(response.body)
         etag = headers.get("ETag")
@@ -248,7 +248,7 @@ class AiohttpPollingRequester(AsyncRequester):
             # Store the ETag from every accepted response. Clear it when the
             # response has none, so that the next request does not send an old ETag.
             self._etag = etag
-            return _Success(value=(changeset_result.value, headers))
+            return _Success(value=PollingResponse(changeset_result.value, headers))
 
         return _Fail(
             error=changeset_result.error,
@@ -394,7 +394,7 @@ class AiohttpFDv1PollingRequester(AsyncRequester):
     async def fetch(self, selector: Optional[Selector]) -> PollingResult:
         """
         Fetches the data for the given selector.
-        Returns a Result containing a tuple of ChangeSet and any request headers,
+        Returns a Result containing a PollingResponse,
         or an error if the data could not be retrieved.
         """
         query_params = {}
@@ -426,7 +426,7 @@ class AiohttpFDv1PollingRequester(AsyncRequester):
             )
 
         if response.status == 304:
-            return _Success(value=(ChangeSetBuilder.no_changes(), headers))
+            return _Success(value=PollingResponse(ChangeSetBuilder.no_changes(), headers))
 
         data = json.loads(response.body)
         etag = headers.get("ETag")
@@ -443,7 +443,7 @@ class AiohttpFDv1PollingRequester(AsyncRequester):
             # Store the ETag from every accepted response. Clear it when the
             # response has none, so that the next request does not send an old ETag.
             self._etag = etag
-            return _Success(value=(changeset_result.value, headers))
+            return _Success(value=PollingResponse(changeset_result.value, headers))
 
         return _Fail(
             error=changeset_result.error,

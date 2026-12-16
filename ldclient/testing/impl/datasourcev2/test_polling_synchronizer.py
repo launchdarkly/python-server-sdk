@@ -5,6 +5,7 @@ import pytest
 from ld_eventsource.sse_client import Event
 
 from ldclient.impl.datasourcev2.polling import PollingDataSource, PollingResult
+from ldclient.impl.datasourcev2.polling_common import PollingResponse
 from ldclient.impl.datasystem.protocolv2 import (
     DeleteObject,
     Error,
@@ -107,7 +108,7 @@ def events() -> dict:
 def test_handles_no_changes():
     change_set = ChangeSetBuilder.no_changes()
     headers = {}
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
@@ -129,7 +130,7 @@ def test_handles_empty_changeset():
     builder.start(intent=IntentCode.TRANSFER_FULL)
     change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
     headers = {}
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
@@ -157,7 +158,7 @@ def test_handles_put_objects():
     )
     change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
     headers = {}
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
@@ -188,7 +189,7 @@ def test_handles_delete_objects():
     builder.add_delete(version=101, kind=ObjectKind.FLAG, key="flag-key")
     change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
     headers = {}
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
@@ -218,7 +219,7 @@ def test_generic_error_interrupts_and_recovers():
     builder.add_delete(version=101, kind=ObjectKind.FLAG, key="flag-key")
     change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
     headers = {}
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01,
@@ -250,7 +251,7 @@ def test_recoverable_error_continues():
     builder.add_delete(version=101, kind=ObjectKind.FLAG, key="flag-key")
     change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
     headers = {}
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     _failure = _Fail(
         error="error for test", exception=UnsuccessfulResponseException(status=408)
@@ -288,7 +289,7 @@ def test_unexpected_error_reports_unexpected_failure_and_stops():
     builder.add_delete(version=101, kind=ObjectKind.FLAG, key="flag-key")
     change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
     headers = {}
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     _failure = _Fail(
         error="error for test", exception=UnsuccessfulResponseException(status=401)
@@ -322,7 +323,7 @@ def test_normal_http_error_is_not_an_unexpected_failure(status):
     _failure = _Fail(
         error="error for test", exception=UnsuccessfulResponseException(status=status)
     )
-    polling_result: PollingResult = _Success(value=(ChangeSetBuilder.no_changes(), {}))
+    polling_result: PollingResult = _Success(value=PollingResponse(ChangeSetBuilder.no_changes(), {}))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01,
@@ -363,7 +364,7 @@ def test_unexpected_error_with_fallback_header_reports_both():
 
 
 def test_second_successful_poll_in_a_row_meets_reset_threshold():
-    success: PollingResult = _Success(value=(ChangeSetBuilder.no_changes(), {}))
+    success: PollingResult = _Success(value=PollingResponse(ChangeSetBuilder.no_changes(), {}))
     failure = _Fail(error="error for test", exception=UnsuccessfulResponseException(status=500))
 
     synchronizer = PollingDataSource(
@@ -383,7 +384,7 @@ def test_envid_from_success_headers():
     """Test that environment ID is captured from successful polling response headers"""
     change_set = ChangeSetBuilder.no_changes()
     headers = {_LD_ENVID_HEADER: 'test-env-polling-123'}
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
@@ -406,7 +407,7 @@ def test_envid_from_success_with_changeset():
     )
     change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
     headers = {_LD_ENVID_HEADER: 'test-env-456'}
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
@@ -426,7 +427,7 @@ def test_envid_from_fallback_headers():
         _LD_ENVID_HEADER: 'test-env-fallback',
         _LD_FD_FALLBACK_HEADER: 'true'
     }
-    polling_result: PollingResult = _Success(value=(change_set, headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
@@ -448,7 +449,7 @@ def test_envid_from_fallback_headers():
     ({}, False, None),
 ])
 def test_success_reads_the_fallback_directive_and_ttl(headers, expected_fallback, expected_ttl):
-    polling_result: PollingResult = _Success(value=(ChangeSetBuilder.no_changes(), headers))
+    polling_result: PollingResult = _Success(value=PollingResponse(ChangeSetBuilder.no_changes(), headers))
     synchronizer = PollingDataSource(
         poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
     )
@@ -468,7 +469,7 @@ def test_envid_from_error_headers_recoverable():
     builder.add_delete(version=101, kind=ObjectKind.FLAG, key="flag-key")
     change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
     headers_success = {_LD_ENVID_HEADER: 'test-env-success'}
-    polling_result: PollingResult = _Success(value=(change_set, headers_success))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers_success))
 
     headers_error = {_LD_ENVID_HEADER: 'test-env-408'}
     _failure = _Fail(
@@ -549,7 +550,7 @@ def test_envid_from_generic_error_with_headers():
     builder.start(intent=IntentCode.TRANSFER_FULL)
     change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
     headers_success = {}
-    polling_result: PollingResult = _Success(value=(change_set, headers_success))
+    polling_result: PollingResult = _Success(value=PollingResponse(change_set, headers_success))
 
     headers_error = {_LD_ENVID_HEADER: 'test-env-generic'}
     _failure = _Fail(error="generic error for test", headers=headers_error)
@@ -620,7 +621,7 @@ def test_requester_exception_interrupts_and_recovers():
     change_set = ChangeSetBuilder.no_changes()
     synchronizer = PollingDataSource(
         poll_interval=0.01,
-        requester=RaisingThenListBasedRequester(results=iter([_Success(value=(change_set, {}))])),
+        requester=RaisingThenListBasedRequester(results=iter([_Success(value=PollingResponse(change_set, {}))])),
     )
     sync = synchronizer.sync(MockSelectorStore(Selector.no_selector()))
 

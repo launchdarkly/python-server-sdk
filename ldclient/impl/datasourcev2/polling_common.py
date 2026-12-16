@@ -6,11 +6,12 @@ ChangeSets. Used by both the sync and async polling requesters.
 from dataclasses import dataclass
 from enum import Enum
 from time import time
-from typing import Mapping, Tuple
+from typing import Mapping, Optional
 
 from ldclient.impl.datasystem.protocolv2 import (
     DeleteObject,
     EventName,
+    Goodbye,
     PutObject,
     has_unsupported_kind
 )
@@ -156,8 +157,17 @@ def fdv1_polling_payload_to_changeset(data: dict) -> _Result[ChangeSet, str]:
     return _Success(builder.finish(selector))
 
 
+@dataclass(frozen=True)
+class PollingResponse:
+    """A successful FDv2 polling response."""
+
+    change_set: ChangeSet
+    headers: Mapping
+    goodbye: Optional[Goodbye] = None
+
+
 def polling_result_to_basis(
-    result: _Result[Tuple[ChangeSet, Mapping], str]
+    result: _Result[PollingResponse, str]
 ) -> BasisResult:
     """
     Convert a requester fetch result into a Basis, or a failure. Used by both
@@ -186,7 +196,8 @@ def polling_result_to_basis(
             headers=result.headers,
         )
 
-    (change_set, headers) = result.value
+    change_set = result.value.change_set
+    headers = result.value.headers
 
     env_id = headers.get(_LD_ENVID_HEADER)
     if not isinstance(env_id, str):
@@ -228,7 +239,7 @@ class PollDecision:
 
 
 def map_polling_result(
-    result: _Result[Tuple[ChangeSet, Mapping], str]
+    result: _Result[PollingResponse, str]
 ) -> PollDecision:
     """
     Convert a requester fetch result into the update a polling synchronizer
@@ -282,7 +293,8 @@ def map_polling_result(
             PollAction.WAIT_BREAK_IF_SET,
         )
 
-    (change_set, headers) = result.value
+    change_set = result.value.change_set
+    headers = result.value.headers
     fallback, fallback_ttl = fallback_directive_from_headers(headers)
     return PollDecision(
         Update(

@@ -10,6 +10,7 @@ from ldclient.impl.datasourcev2.polling import (
     fdv1_polling_payload_to_changeset,
     polling_payload_to_changeset
 )
+from ldclient.impl.datasourcev2.polling_common import PollingResponse
 from ldclient.impl.util import (
     _LD_FD_FALLBACK_HEADER,
     _LD_FD_FALLBACK_TTL_HEADER,
@@ -82,7 +83,7 @@ def test_error_is_unrecoverable():
 
 def test_handles_transfer_none():
     mock_requester = MockPollingRequester(
-        _Success(value=(ChangeSetBuilder.no_changes(), {}))
+        _Success(value=PollingResponse(ChangeSetBuilder.no_changes(), {}))
     )
     ds = PollingDataSource(poll_interval=1.0, requester=mock_requester)
 
@@ -116,7 +117,7 @@ def test_handles_transfer_full():
     change_set_result = polling_payload_to_changeset(json.loads(payload_str))
     assert isinstance(change_set_result, _Success)
 
-    mock_requester = MockPollingRequester(_Success(value=(change_set_result.value, {})))
+    mock_requester = MockPollingRequester(_Success(value=PollingResponse(change_set_result.value, {})))
     ds = PollingDataSource(poll_interval=1.0, requester=mock_requester)
 
     result = ds.fetch(MockSelectorStore(Selector.no_selector()))
@@ -134,7 +135,7 @@ def test_handles_transfer_changes():
     change_set_result = polling_payload_to_changeset(json.loads(payload_str))
     assert isinstance(change_set_result, _Success)
 
-    mock_requester = MockPollingRequester(_Success(value=(change_set_result.value, {})))
+    mock_requester = MockPollingRequester(_Success(value=PollingResponse(change_set_result.value, {})))
     ds = PollingDataSource(poll_interval=1.0, requester=mock_requester)
 
     result = ds.fetch(MockSelectorStore(Selector.no_selector()))
@@ -153,7 +154,7 @@ def test_initializer_carries_fallback_signal_on_successful_response():
     switch to the FDv1 Fallback Synchronizer."""
     change_set = ChangeSetBuilder.no_changes()
     headers = {_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '30'}
-    mock_requester = MockPollingRequester(_Success(value=(change_set, headers)))
+    mock_requester = MockPollingRequester(_Success(value=PollingResponse(change_set, headers)))
     ds = PollingDataSource(poll_interval=1.0, requester=mock_requester)
 
     result = ds.fetch(MockSelectorStore(Selector.no_selector()))
@@ -190,7 +191,7 @@ def test_initializer_basis_default_fallback_is_false():
     fallback_to_fdv1=False."""
     change_set = ChangeSetBuilder.no_changes()
     headers: dict = {}
-    mock_requester = MockPollingRequester(_Success(value=(change_set, headers)))
+    mock_requester = MockPollingRequester(_Success(value=PollingResponse(change_set, headers)))
     ds = PollingDataSource(poll_interval=1.0, requester=mock_requester)
 
     result = ds.fetch(MockSelectorStore(Selector.no_selector()))
@@ -216,7 +217,7 @@ def test_handles_fdv1_payload():
     change_set_result = fdv1_polling_payload_to_changeset(fdv1_data)
     assert isinstance(change_set_result, _Success)
 
-    mock_requester = MockPollingRequester(_Success(value=(change_set_result.value, {})))
+    mock_requester = MockPollingRequester(_Success(value=PollingResponse(change_set_result.value, {})))
     ds = PollingDataSource(poll_interval=1.0, requester=mock_requester)
 
     result = ds.fetch(MockSelectorStore(Selector.no_selector()))

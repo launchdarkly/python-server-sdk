@@ -100,6 +100,13 @@ def process_message(
         goodbye = Goodbye.from_dict(json.loads(msg.data))
         log.info("SSE server sent goodbye: %s", goodbye.reason)
 
+        if goodbye.fallback_to_fdv1:
+            return Update(
+                state=DataSourceState.INTERRUPTED,
+                fallback_to_fdv1=True,
+                fallback_ttl=goodbye.fallback_ttl,
+                environment_id=envid,
+            )
         return None
 
     if msg.event == EventName.ERROR:
