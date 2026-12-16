@@ -418,21 +418,6 @@ class FDv2(_FDv2Base, DataSystem):
             if self._stop_event.is_set():
                 return
 
-            # If an initializer asked the SDK to fall back to FDv1, the synchronizers
-            # start with the fallback in effect for the Fallback TTL.
-            if fallback_ttl is not None:
-                if self._fdv1_fallback_synchronizer_builder is not None:
-                    log.warning("Falling back to FDv1 protocol, retrying the configured synchronizers in %ds", fallback_ttl)
-                else:
-                    log.warning(
-                        "Initializer requested FDv1 fallback but none configured, retrying the configured synchronizers in %ds",
-                        fallback_ttl,
-                    )
-                    self._data_source_status_provider.update_status(
-                        DataSourceState.INTERRUPTED,
-                        self._data_source_status_provider.status.error,
-                    )
-
             # Run synchronizers
             self._run_synchronizers(set_on_ready, fallback_ttl)
 
@@ -542,6 +527,17 @@ class FDv2(_FDv2Base, DataSystem):
                     self._synchronizers, self._fdv1_fallback_synchronizer_builder
                 )
                 if fallback_ttl is not None:
+                    if self._fdv1_fallback_synchronizer_builder is not None:
+                        log.warning("Falling back to FDv1 protocol, retrying the configured synchronizers in %ds", fallback_ttl)
+                    else:
+                        log.warning(
+                            "Initializer requested FDv1 fallback but none configured, retrying the configured synchronizers in %ds",
+                            fallback_ttl,
+                        )
+                        self._data_source_status_provider.update_status(
+                            DataSourceState.INTERRUPTED,
+                            self._data_source_status_provider.status.error,
+                        )
                     synchronizers.fall_back_to_fdv1(fallback_ttl)
                 synchronizers.next()
 
