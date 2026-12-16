@@ -581,7 +581,7 @@ def test_synchronizer_generic_error_with_fallback_header_keeps_polling():
     }
     _failure = _Fail(error="malformed body", headers=headers_error)
     # The second poll succeeds.
-    success: PollingResult = _Success(value=(ChangeSetBuilder.no_changes(), {}))
+    success: PollingResult = _Success(value=PollingResponse(ChangeSetBuilder.no_changes(), {}))
 
     synchronizer = PollingDataSource(
         poll_interval=0.01,

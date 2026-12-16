@@ -20,6 +20,7 @@ from ldclient.config import (
 from ldclient.datasystem import file_ds_builder
 from ldclient.feature_store import InMemoryFeatureStore
 from ldclient.impl.datasourcev2.polling import PollingDataSource
+from ldclient.impl.datasourcev2.polling_common import PollingResponse
 from ldclient.impl.datasystem import DataAvailability, fdv2_common
 from ldclient.impl.datasystem.fdv2 import FDv2
 from ldclient.impl.util import (
@@ -1041,7 +1042,7 @@ def test_fdv2_keeps_fdv1_polling_after_a_directive_on_an_error():
         # The first FDv1 poll fails with a 503 that carries another directive.
         [_Fail(error="error", exception=UnsuccessfulResponseException(503), headers={_LD_FD_FALLBACK_HEADER: 'true'})],
         # Every later poll delivers a flag.
-        repeat(_Success(value=(_basis_with_one_flag("fdv1-flag", False).change_set, {}))),
+        repeat(_Success(value=PollingResponse(_basis_with_one_flag("fdv1-flag", False).change_set, {}))),
     ))
     fdv1 = MockDataSourceBuilder(PollingDataSource(poll_interval=0.01, requester=requester))
     data_system_config = DataSystemConfig(initializers=None, synchronizers=[primary], fdv1_fallback_synchronizer=fdv1)
