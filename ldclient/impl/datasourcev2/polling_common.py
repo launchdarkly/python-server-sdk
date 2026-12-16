@@ -6,7 +6,7 @@ ChangeSets. Used by both the sync and async polling requesters.
 from dataclasses import dataclass
 from enum import Enum
 from time import time
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Union
 
 from ldclient.impl.datasystem.protocolv2 import (
     DeleteObject,
@@ -44,9 +44,9 @@ from ldclient.interfaces import (
 
 
 # pylint: disable=too-many-branches,too-many-return-statements
-def polling_payload_to_changeset(data: dict) -> _Result[ChangeSet, str]:
+def polling_payload_to_changeset(data: dict) -> _Result[Union[ChangeSet, Goodbye], str]:
     """
-    Converts a polling payload into a ChangeSet.
+    Converts a polling payload into a ChangeSet, or into the Goodbye that ends it first.
     """
     if "events" not in data or not isinstance(data["events"], list):
         return _Fail(error="Invalid payload: 'events' key is missing or not a list")
@@ -106,6 +106,13 @@ def polling_payload_to_changeset(data: dict) -> _Result[ChangeSet, str]:
             builder.add_delete(
                 delete_object.kind, delete_object.key, delete_object.version
             )
+        elif event["event"] == EventName.GOODBYE:
+            try:
+                goodbye = Goodbye.from_dict(event["data"])
+            except ValueError as err:
+                return _Fail(error="Invalid JSON in goodbye", exception=err)
+            log.info("Polling response sent goodbye: %s", goodbye.reason)
+            return _Success(goodbye)
         elif event["event"] == EventName.PAYLOAD_TRANSFERRED:
             try:
                 selector = Selector.from_dict(event["data"])
@@ -204,6 +211,11 @@ def polling_result_to_basis(
         env_id = None
 
     fallback, fallback_ttl = fallback_directive_from_headers(headers)
+    goodbye = result.value.goodbye
+    # The goodbye's own directive takes precedence over one in the headers.
+    if goodbye is not None and goodbye.fallback_to_fdv1:
+        fallback, fallback_ttl = True, goodbye.fallback_ttl
+
     basis = Basis(
         change_set=change_set,
         persist=change_set.selector.is_defined(),
@@ -231,10 +243,10 @@ class PollAction(Enum):
 @dataclass
 class PollDecision:
     """
-    The update a polling synchronizer emits after a fetch, and how its loop
-    should proceed.
+    The update a polling synchronizer emits after a fetch, or None if it emits
+    none, and how its loop should proceed.
     """
-    update: Update
+    update: Optional[Update]
     control: PollAction
 
 
@@ -295,7 +307,24 @@ def map_polling_result(
 
     change_set = result.value.change_set
     headers = result.value.headers
+    goodbye = result.value.goodbye
     fallback, fallback_ttl = fallback_directive_from_headers(headers)
+    if goodbye is not None:
+        # The goodbye's own directive takes precedence over one in the headers.
+        if goodbye.fallback_to_fdv1:
+            fallback, fallback_ttl = True, goodbye.fallback_ttl
+        if not fallback:
+            return PollDecision(None, PollAction.WAIT_BREAK_IF_SET)
+        return PollDecision(
+            Update(
+                state=DataSourceState.INTERRUPTED,
+                fallback_to_fdv1=True,
+                fallback_ttl=fallback_ttl,
+                environment_id=headers.get(_LD_ENVID_HEADER),
+            ),
+            PollAction.BREAK,
+        )
+
     return PollDecision(
         Update(
             state=DataSourceState.VALID,

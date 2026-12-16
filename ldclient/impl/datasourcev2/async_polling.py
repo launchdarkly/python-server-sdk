@@ -28,6 +28,7 @@ from ldclient.impl.datasourcev2.polling_common import (
     polling_payload_to_changeset,
     polling_result_to_basis
 )
+from ldclient.impl.datasystem.protocolv2 import Goodbye
 from ldclient.impl.http import ASYNC_USER_AGENT
 from ldclient.impl.retry import POLLING_RESET_SUCCESSES
 from ldclient.impl.util import (
@@ -127,10 +128,11 @@ class AsyncPollingDataSource(AsyncInitializer, AsyncSynchronizer):
                 result = await self._fetch(ss)
                 decision = map_polling_result(result)
                 update = decision.update
-                successes = successes + 1 if update.state == DataSourceState.VALID else 0
-                if successes == POLLING_RESET_SUCCESSES:
-                    update = replace(update, reset_threshold_met=True)
-                yield update
+                if update is not None:
+                    successes = successes + 1 if update.state == DataSourceState.VALID else 0
+                    if successes == POLLING_RESET_SUCCESSES:
+                        update = replace(update, reset_threshold_met=True)
+                    yield update
 
                 if decision.control is PollAction.BREAK:
                     break
@@ -245,6 +247,9 @@ class AiohttpPollingRequester(AsyncRequester):
 
         changeset_result = polling_payload_to_changeset(data)
         if isinstance(changeset_result, _Success):
+            if isinstance(changeset_result.value, Goodbye):
+                # A goodbye carries no data, so its ETag is not stored.
+                return _Success(value=PollingResponse(ChangeSetBuilder.no_changes(), headers, goodbye=changeset_result.value))
             # Store the ETag from every accepted response. Clear it when the
             # response has none, so that the next request does not send an old ETag.
             self._etag = etag

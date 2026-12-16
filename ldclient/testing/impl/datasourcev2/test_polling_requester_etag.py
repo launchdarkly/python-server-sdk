@@ -15,6 +15,7 @@ from ldclient.impl.datasourcev2.polling import (
     Urllib3FDv1PollingRequester,
     Urllib3PollingRequester
 )
+from ldclient.impl.datasystem.protocolv2 import Goodbye
 from ldclient.impl.util import _Fail, _Success
 from ldclient.testing.http_util import (
     BasicResponse,
@@ -40,6 +41,11 @@ FDV1_PATH = '/sdk/latest-all'
 FDV1_PAYLOAD: Dict[str, Any] = {'flags': {}, 'segments': {}}
 FDV1_INVALID_PAYLOAD = {'flags': 'not a dictionary', 'segments': {}}
 FDV2_INVALID_PAYLOAD: Dict[str, Any] = {}
+FDV2_GOODBYE_PAYLOAD = {
+    'events': [
+        {'event': 'goodbye', 'data': {'reason': 'test reason', 'protocolFallbackTTL': 60}}
+    ]
+}
 
 SYNC_REQUESTERS = [
     pytest.param(Urllib3PollingRequester, FDV2_PATH, FDV2_PAYLOAD, id='fdv2'),
@@ -172,6 +178,59 @@ async def test_async_keeps_etag_after_rejected_response(requester_class, path, p
 
             server.for_path(path, BasicResponse(304))
             assert isinstance(await requester.fetch(None), _Success)
+            assert server.require_request().headers['If-None-Match'] == 'etag-a'
+        finally:
+            await requester.close()
+
+
+def test_returns_goodbye_and_keeps_etag():
+    with start_server() as server:
+        config = Config(sdk_key='sdk-key', base_uri=server.uri)
+        requester = Urllib3PollingRequester(config, server.uri, config.http)
+
+        # The first response stores its ETag.
+        server.for_path(FDV2_PATH, JsonResponse(FDV2_PAYLOAD, {'ETag': 'etag-a'}))
+        assert isinstance(requester.fetch(None), _Success)
+        server.require_request()
+
+        # Fetch a response that ends with a goodbye.
+        server.for_path(FDV2_PATH, JsonResponse(FDV2_GOODBYE_PAYLOAD, {'ETag': 'etag-b'}))
+        result = requester.fetch(None)
+        server.require_request()
+
+        # The response carries the goodbye.
+        assert isinstance(result, _Success)
+        assert result.value.goodbye == Goodbye(reason='test reason', fallback_to_fdv1=True, fallback_ttl=60)
+
+        # The next request sends the ETag from before the goodbye.
+        server.for_path(FDV2_PATH, BasicResponse(304))
+        requester.fetch(None)
+        assert server.require_request().headers['If-None-Match'] == 'etag-a'
+
+
+@pytest.mark.asyncio
+async def test_async_returns_goodbye_and_keeps_etag():
+    with start_server() as server:
+        config = Config(sdk_key='sdk-key', base_uri=server.uri)
+        requester = AiohttpPollingRequester(config, server.uri, config.http)
+        try:
+            # The first response stores its ETag.
+            server.for_path(FDV2_PATH, JsonResponse(FDV2_PAYLOAD, {'ETag': 'etag-a'}))
+            assert isinstance(await requester.fetch(None), _Success)
+            server.require_request()
+
+            # Fetch a response that ends with a goodbye.
+            server.for_path(FDV2_PATH, JsonResponse(FDV2_GOODBYE_PAYLOAD, {'ETag': 'etag-b'}))
+            result = await requester.fetch(None)
+            server.require_request()
+
+            # The response carries the goodbye.
+            assert isinstance(result, _Success)
+            assert result.value.goodbye == Goodbye(reason='test reason', fallback_to_fdv1=True, fallback_ttl=60)
+
+            # The next request sends the ETag from before the goodbye.
+            server.for_path(FDV2_PATH, BasicResponse(304))
+            await requester.fetch(None)
             assert server.require_request().headers['If-None-Match'] == 'etag-a'
         finally:
             await requester.close()

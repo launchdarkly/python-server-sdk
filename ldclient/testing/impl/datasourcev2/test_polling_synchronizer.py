@@ -603,6 +603,57 @@ def test_synchronizer_generic_error_with_fallback_header_keeps_polling():
     assert valid.state == DataSourceState.VALID
 
 
+@pytest.mark.parametrize("goodbye, expected_ttl", [
+    (Goodbye(reason="test reason", fallback_to_fdv1=True, fallback_ttl=60), 60),
+    (Goodbye(reason="test reason"), 30),
+])
+def test_goodbye_in_a_response_with_a_directive_halts_with_directive(goodbye, expected_ttl):
+    # The response headers carry a directive with a TTL of 30 seconds.
+    headers = {_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '30'}
+    polling_result: PollingResult = _Success(
+        value=PollingResponse(ChangeSetBuilder.no_changes(), headers, goodbye=goodbye)
+    )
+    synchronizer = PollingDataSource(
+        poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
+    )
+
+    # Take the update from the poll that returns the goodbye.
+    sync = synchronizer.sync(MockSelectorStore(Selector.no_selector()))
+    update = next(sync)
+
+    # The update is interrupted and carries the directive, with the goodbye's TTL if it has one.
+    assert update.state == DataSourceState.INTERRUPTED
+    assert update.fallback_to_fdv1 is True
+    assert update.fallback_ttl == expected_ttl
+
+    # The synchronizer stops after the goodbye.
+    assert next(sync, None) is None
+
+
+def test_goodbye_without_fallback_ttl_yields_no_update():
+    # The first poll returns a goodbye without a directive.
+    goodbye = Goodbye(reason="test reason")
+    goodbye_result: PollingResult = _Success(
+        value=PollingResponse(ChangeSetBuilder.no_changes(), {}, goodbye=goodbye)
+    )
+
+    # The second poll returns a flag.
+    builder = ChangeSetBuilder()
+    builder.start(intent=IntentCode.TRANSFER_FULL)
+    builder.add_put(version=100, kind=ObjectKind.FLAG, key="flag-key", obj={"key": "flag-key"})
+    change_set = builder.finish(selector=Selector(state="p:SOMETHING:300", version=300))
+    success: PollingResult = _Success(value=PollingResponse(change_set, {}))
+
+    synchronizer = PollingDataSource(
+        poll_interval=0.01, requester=ListBasedRequester(results=iter([goodbye_result, success]))
+    )
+
+    # The first update carries the flag from the second poll.
+    update = next(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
+    assert update.state == DataSourceState.VALID
+    assert update.change_set == change_set
+
+
 class RaisingThenListBasedRequester(ListBasedRequester):
     """Raises on the first fetch, then returns the given results."""
 
