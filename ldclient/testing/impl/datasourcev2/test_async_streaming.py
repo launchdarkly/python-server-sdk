@@ -25,7 +25,11 @@ from ldclient.impl.datasystem.protocolv2 import (
     PutObject
 )
 from ldclient.impl.retry import STREAMING_RESET_INTERVAL
-from ldclient.impl.util import _LD_ENVID_HEADER, _LD_FD_FALLBACK_HEADER
+from ldclient.impl.util import (
+    _LD_ENVID_HEADER,
+    _LD_FD_FALLBACK_HEADER,
+    _LD_FD_FALLBACK_TTL_HEADER
+)
 from ldclient.interfaces import (
     ChangeType,
     DataSourceErrorKind,
@@ -307,7 +311,7 @@ async def test_fallback_to_fdv1_on_start_header():
     """When Start has X-LD-FD-Fallback: true the next completed update signals fallback."""
     src = make_streaming_data_source()
 
-    fallback_headers = {_LD_FD_FALLBACK_HEADER: 'true', _LD_ENVID_HEADER: 'env1'}
+    fallback_headers = {_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '30', _LD_ENVID_HEADER: 'env1'}
 
     actions = [
         Start(headers=fallback_headers),
@@ -321,6 +325,7 @@ async def test_fallback_to_fdv1_on_start_header():
     updates = await collect_updates(src, actions)
     assert len(updates) == 1
     assert updates[0].fallback_to_fdv1 is True
+    assert updates[0].fallback_ttl == 30
     assert updates[0].state == DataSourceState.VALID
 
 

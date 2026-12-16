@@ -17,11 +17,11 @@ from ldclient.impl.datasystem.protocolv2 import (
 from ldclient.impl.retry import FailureKind, classify_http_status
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
-    _LD_FD_FALLBACK_HEADER,
     UnsuccessfulResponseException,
     _Fail,
     _Result,
     _Success,
+    fallback_directive_from_headers,
     http_error_message,
     is_http_error_recoverable,
     log
@@ -192,11 +192,13 @@ def polling_result_to_basis(
     if not isinstance(env_id, str):
         env_id = None
 
+    fallback, fallback_ttl = fallback_directive_from_headers(headers)
     basis = Basis(
         change_set=change_set,
         persist=change_set.selector.is_defined(),
         environment_id=env_id,
-        fallback_to_fdv1=headers.get(_LD_FD_FALLBACK_HEADER) == 'true',
+        fallback_to_fdv1=fallback,
+        fallback_ttl=fallback_ttl,
     )
 
     return _Success(value=basis)
@@ -234,11 +236,10 @@ def map_polling_result(
     polling synchronizers.
     """
     if isinstance(result, _Fail):
-        fallback = None
+        fallback, fallback_ttl = fallback_directive_from_headers(result.headers)
         envid = None
 
         if result.headers is not None:
-            fallback = result.headers.get(_LD_FD_FALLBACK_HEADER) == 'true'
             envid = result.headers.get(_LD_ENVID_HEADER)
 
         if isinstance(result.exception, UnsuccessfulResponseException):
@@ -255,7 +256,8 @@ def map_polling_result(
             update = Update(
                 state=DataSourceState.INTERRUPTED,
                 error=error_info,
-                fallback_to_fdv1=bool(fallback),
+                fallback_to_fdv1=fallback,
+                fallback_ttl=fallback_ttl,
                 environment_id=envid,
                 unexpected_failure=unexpected,
             )
@@ -273,19 +275,22 @@ def map_polling_result(
             Update(
                 state=DataSourceState.INTERRUPTED,
                 error=error_info,
-                fallback_to_fdv1=bool(fallback),
+                fallback_to_fdv1=fallback,
+                fallback_ttl=fallback_ttl,
                 environment_id=envid,
             ),
             PollAction.WAIT_BREAK_IF_SET,
         )
 
     (change_set, headers) = result.value
+    fallback, fallback_ttl = fallback_directive_from_headers(headers)
     return PollDecision(
         Update(
             state=DataSourceState.VALID,
             change_set=change_set,
             environment_id=headers.get(_LD_ENVID_HEADER),
-            fallback_to_fdv1=headers.get(_LD_FD_FALLBACK_HEADER) == 'true',
+            fallback_to_fdv1=fallback,
+            fallback_ttl=fallback_ttl,
         ),
         PollAction.WAIT_BREAK_IF_SET,
     )

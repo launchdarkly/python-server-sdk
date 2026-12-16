@@ -26,7 +26,11 @@ from ldclient.impl.datasystem.protocolv2 import (
     PutObject
 )
 from ldclient.impl.retry import STREAMING_RESET_INTERVAL
-from ldclient.impl.util import _LD_ENVID_HEADER, _LD_FD_FALLBACK_HEADER
+from ldclient.impl.util import (
+    _LD_ENVID_HEADER,
+    _LD_FD_FALLBACK_HEADER,
+    _LD_FD_FALLBACK_TTL_HEADER
+)
 from ldclient.interfaces import (
     ChangeType,
     DataSourceErrorKind,
@@ -687,7 +691,11 @@ def test_fallback_header_with_payload_emits_valid_with_fallback(events):  # pyli
     payload, the synchronizer must apply the payload and then emit a single
     Valid update with fallback_to_fdv1=True so the consumer can hand off to
     the FDv1 Fallback Synchronizer."""
-    start_action = Start(headers={_LD_ENVID_HEADER: 'test-env-fallback', _LD_FD_FALLBACK_HEADER: 'true'})
+    start_action = Start(headers={
+        _LD_ENVID_HEADER: 'test-env-fallback',
+        _LD_FD_FALLBACK_HEADER: 'true',
+        _LD_FD_FALLBACK_TTL_HEADER: '30',
+    })
 
     builder = list_sse_client(
         [
@@ -705,6 +713,7 @@ def test_fallback_header_with_payload_emits_valid_with_fallback(events):  # pyli
     assert len(updates) == 1
     assert updates[0].state == DataSourceState.VALID
     assert updates[0].fallback_to_fdv1 is True
+    assert updates[0].fallback_ttl == 30
     assert updates[0].environment_id == 'test-env-fallback'
     assert updates[0].change_set is not None
     assert len(updates[0].change_set.changes) == 1
@@ -713,10 +722,10 @@ def test_fallback_header_with_payload_emits_valid_with_fallback(events):  # pyli
 def test_fallback_latched_on_start_carries_through_unrecoverable_fault():
     """Once a Start latches the FDv1 directive, a Fault with an unexpected
     status that follows must propagate the directive even when the error
-    itself does not carry the header. The directive is one-way and terminal,
-    so the latched state from the original Start drives the Update emitted on
-    shutdown -- losing it would silently strand the consumer on FDv2 instead
-    of handing off to the FDv1 Fallback Synchronizer."""
+    itself does not carry the header. The latched state from the original
+    Start drives the Update emitted on shutdown -- losing it would silently
+    strand the consumer on FDv2 instead of handing off to the FDv1 Fallback
+    Synchronizer."""
     start_action = Start(headers={_LD_FD_FALLBACK_HEADER: 'true'})
     # 401 is unexpected, and the error carries no fallback header itself.
     error = HTTPStatusError(401)
@@ -742,7 +751,7 @@ def test_fallback_latched_on_start_carries_through_unrecoverable_fault():
 def test_fallback_latched_on_start_carries_through_recoverable_fault():
     """A recoverable Fault arriving after the directive was latched must also
     propagate the signal and halt the stream -- the directive overrides the
-    ordinary retry policy because it is terminal."""
+    ordinary retry policy."""
     start_action = Start(headers={_LD_FD_FALLBACK_HEADER: 'true'})
     # 408 is recoverable; without the latch we would retry transparently.
     fault_action = Fault(error=HTTPStatusError(408))
@@ -833,7 +842,11 @@ def test_envid_not_cleared_from_next_error():
 
 def test_envid_from_fault_with_fallback():
     """Test that environment ID and fallback are captured from Fault action"""
-    error = HTTPStatusError(503, headers={_LD_ENVID_HEADER: 'test-env-503', _LD_FD_FALLBACK_HEADER: 'true'})
+    error = HTTPStatusError(503, headers={
+        _LD_ENVID_HEADER: 'test-env-503',
+        _LD_FD_FALLBACK_HEADER: 'true',
+        _LD_FD_FALLBACK_TTL_HEADER: '30',
+    })
     fault_action = Fault(error=error)
 
     builder = list_sse_client([fault_action])
@@ -849,6 +862,7 @@ def test_envid_from_fault_with_fallback():
     assert updates[0].state == DataSourceState.INTERRUPTED
     assert updates[0].unexpected_failure is False
     assert updates[0].fallback_to_fdv1 is True
+    assert updates[0].fallback_ttl == 30
     assert updates[0].environment_id == 'test-env-503'
 
 

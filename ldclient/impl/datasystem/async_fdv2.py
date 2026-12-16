@@ -47,8 +47,8 @@ from ldclient.impl.overrides import (
     OverrideSinkImpl
 )
 from ldclient.impl.util import (
-    _LD_FD_FALLBACK_HEADER,
     _Fail,
+    fallback_directive_from_headers,
     log,
     monotonic_seconds
 )
@@ -476,8 +476,8 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                 if isinstance(basis_result, _Fail):
                     log.warning("Initializer %s failed: %s", initializer.name, basis_result.error)
                     # An error response can still carry the FDv1 fallback directive.
-                    if basis_result.headers is not None and \
-                            basis_result.headers.get(_LD_FD_FALLBACK_HEADER) == 'true':
+                    fallback, fallback_ttl = fallback_directive_from_headers(basis_result.headers)
+                    if fallback:
                         log.warning(
                             "Initializer %s requested fallback to FDv1 protocol",
                             initializer.name,
@@ -493,7 +493,7 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                                 message=basis_result.error,
                             ),
                         )
-                        return fdv1_fallback_ttl(None)
+                        return fdv1_fallback_ttl(fallback_ttl)
                     continue
 
                 basis = basis_result.value

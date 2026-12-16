@@ -15,6 +15,7 @@ from ldclient.impl.datasystem.protocolv2 import (
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
     _LD_FD_FALLBACK_HEADER,
+    _LD_FD_FALLBACK_TTL_HEADER,
     UnsuccessfulResponseException,
     _Fail,
     _Success
@@ -438,6 +439,28 @@ def test_envid_from_fallback_headers():
     assert valid.environment_id == 'test-env-fallback'
 
 
+@pytest.mark.parametrize("headers, expected_fallback, expected_ttl", [
+    ({_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '30'}, True, 30),
+    ({_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '1.5'}, True, None),
+    ({_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: 'soon'}, True, None),
+    ({_LD_FD_FALLBACK_HEADER: 'true'}, True, None),
+    ({_LD_FD_FALLBACK_TTL_HEADER: '30'}, False, None),
+    ({}, False, None),
+])
+def test_success_reads_the_fallback_directive_and_ttl(headers, expected_fallback, expected_ttl):
+    polling_result: PollingResult = _Success(value=(ChangeSetBuilder.no_changes(), headers))
+    synchronizer = PollingDataSource(
+        poll_interval=0.01, requester=ListBasedRequester(results=iter([polling_result]))
+    )
+
+    # Poll once.
+    valid = next(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
+
+    # The update carries the TTL only with the directive, and only when it is a whole number of seconds.
+    assert valid.fallback_to_fdv1 is expected_fallback
+    assert valid.fallback_ttl == expected_ttl
+
+
 def test_envid_from_error_headers_recoverable():
     """Test that environment ID is captured from error response headers for recoverable errors"""
     builder = ChangeSetBuilder()
@@ -497,7 +520,8 @@ def test_envid_from_error_with_fallback():
     """Test that environment ID and fallback are captured from error response"""
     headers_error = {
         _LD_ENVID_HEADER: 'test-env-503',
-        _LD_FD_FALLBACK_HEADER: 'true'
+        _LD_FD_FALLBACK_HEADER: 'true',
+        _LD_FD_FALLBACK_TTL_HEADER: '30',
     }
     _failure = _Fail(
         error="error for test",
@@ -515,6 +539,7 @@ def test_envid_from_error_with_fallback():
     assert interrupted.state == DataSourceState.INTERRUPTED
     assert interrupted.unexpected_failure is False
     assert interrupted.fallback_to_fdv1 is True
+    assert interrupted.fallback_ttl == 30
     assert interrupted.environment_id == 'test-env-503'
 
 
@@ -550,6 +575,7 @@ def test_synchronizer_generic_error_with_fallback_header_keeps_polling():
     headers_error = {
         _LD_ENVID_HEADER: 'test-env-generic',
         _LD_FD_FALLBACK_HEADER: 'true',
+        _LD_FD_FALLBACK_TTL_HEADER: '30',
     }
     _failure = _Fail(error="malformed body", headers=headers_error)
     # The second poll succeeds.
@@ -561,11 +587,12 @@ def test_synchronizer_generic_error_with_fallback_header_keeps_polling():
     )
     sync = synchronizer.sync(MockSelectorStore(Selector.no_selector()))
 
-    # The first update reports the failure and carries the directive.
+    # The first update reports the failure and carries the directive and its TTL.
     interrupted = next(sync)
     assert interrupted.state == DataSourceState.INTERRUPTED
     assert interrupted.unexpected_failure is False
     assert interrupted.fallback_to_fdv1 is True
+    assert interrupted.fallback_ttl == 30
     assert interrupted.environment_id == 'test-env-generic'
     assert interrupted.error is not None
     assert interrupted.error.kind == DataSourceErrorKind.NETWORK_ERROR

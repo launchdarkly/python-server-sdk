@@ -12,6 +12,7 @@ from ldclient.impl.datasourcev2.polling import (
 )
 from ldclient.impl.util import (
     _LD_FD_FALLBACK_HEADER,
+    _LD_FD_FALLBACK_TTL_HEADER,
     UnsuccessfulResponseException,
     _Fail,
     _Success
@@ -149,9 +150,9 @@ def test_handles_transfer_changes():
 def test_initializer_carries_fallback_signal_on_successful_response():
     """A 200 OK with X-LD-FD-Fallback: true must produce a Basis with
     fallback_to_fdv1=True so the caller can apply the payload first and then
-    switch terminally to the FDv1 Fallback Synchronizer."""
+    switch to the FDv1 Fallback Synchronizer."""
     change_set = ChangeSetBuilder.no_changes()
-    headers = {_LD_FD_FALLBACK_HEADER: 'true'}
+    headers = {_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '30'}
     mock_requester = MockPollingRequester(_Success(value=(change_set, headers)))
     ds = PollingDataSource(poll_interval=1.0, requester=mock_requester)
 
@@ -160,6 +161,7 @@ def test_initializer_carries_fallback_signal_on_successful_response():
     assert isinstance(result, _Success)
     assert result.value is not None
     assert result.value.fallback_to_fdv1 is True
+    assert result.value.fallback_ttl == 30
 
 
 def test_initializer_propagates_fallback_signal_on_error_response():
