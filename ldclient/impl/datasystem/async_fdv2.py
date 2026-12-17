@@ -541,7 +541,7 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                 self._synchronizers, self._fdv1_fallback_synchronizer_builder
             )
             if fallback_ttl is not None:
-                if self._fdv1_fallback_synchronizer_builder is not None:
+                if synchronizers.has_fdv1_fallback():
                     log.warning("Falling back to FDv1 protocol, retrying the configured synchronizers in %ds", fallback_ttl)
                 else:
                     log.warning(
@@ -721,7 +721,7 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                         if unexpected:
                             self._park_current(synchronizers, synchronizer.name)
                         synchronizers.fall_back_to_fdv1(ttl)
-                        if self._fdv1_fallback_synchronizer_builder is not None:
+                        if synchronizers.has_fdv1_fallback():
                             log.warning("Falling back to FDv1 protocol, retrying the configured synchronizers in %ds", ttl)
                         else:
                             log.warning(

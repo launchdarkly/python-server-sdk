@@ -347,6 +347,10 @@ class _SynchronizerList(Generic[T]):
         self._fdv1_fallback_until = None
         return True
 
+    def has_fdv1_fallback(self) -> bool:
+        """Returns True if the list contains an FDv1 fallback synchronizer."""
+        return any(slot.is_fdv1_fallback for slot in self._slots)
+
     def is_current_fdv1_fallback(self) -> bool:
         """Returns True if the current synchronizer is the FDv1 fallback."""
         return self._current >= 0 and self._slots[self._current].is_fdv1_fallback
