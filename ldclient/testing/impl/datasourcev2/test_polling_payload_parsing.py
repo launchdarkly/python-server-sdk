@@ -6,6 +6,7 @@ from ldclient.impl.datasourcev2.polling import (
     fdv1_polling_payload_to_changeset,
     polling_payload_to_changeset
 )
+from ldclient.impl.datasystem.protocolv2 import Goodbye
 from ldclient.impl.util import _Fail, _Success
 from ldclient.interfaces import ChangeType, IntentCode, ObjectKind
 
@@ -155,7 +156,7 @@ _SERVER_INTENT = {"event": "server-intent", "data": {"payloads": [{"id": "p", "t
 _PAYLOAD_TRANSFERRED = {"event": "payload-transferred", "data": {"state": "(p:p:1)", "version": 1}}
 
 
-@pytest.mark.parametrize("event_name", ["put-object", "delete-object"])
+@pytest.mark.parametrize("event_name", ["put-object", "delete-object", "goodbye"])
 @pytest.mark.parametrize("data_field", [{}, {"data": None}, {"data": "x"}, {"data": [1]}, {"data": 5}])
 def test_handles_objects_whose_data_is_not_an_object(event_name, data_field):
     data = {"events": [_SERVER_INTENT, {"event": event_name, **data_field}, _PAYLOAD_TRANSFERRED]}
@@ -202,6 +203,25 @@ def test_fails_if_starts_with_put():
     assert (
         result.exception.args[0] == "changeset: cannot complete without a server-intent"
     )
+
+
+@pytest.mark.parametrize("goodbye_data, expected", [
+    ({"reason": "test reason", "protocolFallbackTTL": 60}, Goodbye(reason="test reason", fallback_to_fdv1=True, fallback_ttl=60)),
+    ({"reason": "test reason"}, Goodbye(reason="test reason")),
+])
+def test_goodbye_ends_the_payload(goodbye_data, expected):
+    data = {"events": [
+        {"event": "server-intent", "data": {"payloads": [{"id": "p1", "target": 461, "intentCode": "xfer-full", "reason": "payload-missing"}]}},
+        {"event": "goodbye", "data": goodbye_data},
+        {"event": "payload-transferred", "data": {"state": "(p:p1:461)", "version": 461}},
+    ]}
+
+    # Parse a payload whose goodbye comes before the payload is complete.
+    result = polling_payload_to_changeset(data)
+
+    # The result is the goodbye, not the change set after it.
+    assert isinstance(result, _Success)
+    assert result.value == expected
 
 
 # FDv1 Payload Parsing Tests

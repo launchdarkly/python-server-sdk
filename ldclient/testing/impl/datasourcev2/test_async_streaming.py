@@ -24,8 +24,13 @@ from ldclient.impl.datasystem.protocolv2 import (
     Goodbye,
     PutObject
 )
+from ldclient.impl.events.diagnostics import _DiagnosticAccumulator
 from ldclient.impl.retry import STREAMING_RESET_INTERVAL
-from ldclient.impl.util import _LD_ENVID_HEADER, _LD_FD_FALLBACK_HEADER
+from ldclient.impl.util import (
+    _LD_ENVID_HEADER,
+    _LD_FD_FALLBACK_HEADER,
+    _LD_FD_FALLBACK_TTL_HEADER
+)
 from ldclient.interfaces import (
     ChangeType,
     DataSourceErrorKind,
@@ -199,6 +204,36 @@ async def test_goodbye_is_ignored():
 
 
 @pytest.mark.asyncio
+async def test_goodbye_with_fallback_ttl_halts_with_directive():
+    src = make_streaming_data_source()
+    diagnostic_accumulator = _DiagnosticAccumulator(1)
+    src.set_diagnostic_accumulator(diagnostic_accumulator)
+
+    actions = [
+        # A goodbye that carries the fallback directive.
+        Event(event=EventName.GOODBYE, data=json.dumps({"reason": "test reason", "protocolFallbackTTL": 60})),
+        # A payload that must not be processed after the directive.
+        server_intent_event(IntentCode.TRANSFER_FULL),
+        put_object_event("flag-1"),
+        payload_transferred_event(),
+    ]
+
+    # Run the synchronizer through the actions.
+    updates = await collect_updates(src, actions)
+
+    # The payload after the goodbye produces no update.
+    assert len(updates) == 1
+
+    # The goodbye's update is interrupted and carries the directive and its TTL.
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].fallback_to_fdv1 is True
+    assert updates[0].fallback_ttl == 60
+
+    # The goodbye does not count as a successful stream init.
+    assert diagnostic_accumulator.create_event_and_reset(0, 0)['streamInits'] == []
+
+
+@pytest.mark.asyncio
 async def test_error_resets_changeset():
     src = make_streaming_data_source()
 
@@ -307,7 +342,7 @@ async def test_fallback_to_fdv1_on_start_header():
     """When Start has X-LD-FD-Fallback: true the next completed update signals fallback."""
     src = make_streaming_data_source()
 
-    fallback_headers = {_LD_FD_FALLBACK_HEADER: 'true', _LD_ENVID_HEADER: 'env1'}
+    fallback_headers = {_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '30', _LD_ENVID_HEADER: 'env1'}
 
     actions = [
         Start(headers=fallback_headers),
@@ -321,6 +356,7 @@ async def test_fallback_to_fdv1_on_start_header():
     updates = await collect_updates(src, actions)
     assert len(updates) == 1
     assert updates[0].fallback_to_fdv1 is True
+    assert updates[0].fallback_ttl == 30
     assert updates[0].state == DataSourceState.VALID
 
 

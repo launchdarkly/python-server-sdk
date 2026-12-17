@@ -4,6 +4,7 @@ LaunchDarkly data system version 2 (FDv2).
 """
 
 from dataclasses import dataclass
+from typing import Optional
 
 from ldclient.interfaces import EventName, ObjectKind
 
@@ -115,6 +116,10 @@ class Goodbye:
     """
 
     reason: str
+    # True if the goodbye carries the FDv1 Fallback Directive in its protocolFallbackTTL field.
+    fallback_to_fdv1: bool = False
+    # The directive's Fallback TTL in seconds, or None if the field is not a number.
+    fallback_ttl: Optional[float] = None
 
     def to_dict(self) -> dict:
         """
@@ -134,7 +139,11 @@ class Goodbye:
         if reason is None:
             raise ValueError("Missing required fields in Goodbye JSON.")
 
-        return Goodbye(reason=reason)
+        ttl = data.get("protocolFallbackTTL")
+        if ttl is None:
+            return Goodbye(reason=reason)
+        is_number = isinstance(ttl, (int, float)) and not isinstance(ttl, bool)
+        return Goodbye(reason=reason, fallback_to_fdv1=True, fallback_ttl=ttl if is_number else None)
 
 
 @dataclass(frozen=True)

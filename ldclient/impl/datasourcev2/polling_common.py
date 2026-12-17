@@ -6,22 +6,23 @@ ChangeSets. Used by both the sync and async polling requesters.
 from dataclasses import dataclass
 from enum import Enum
 from time import time
-from typing import Mapping, Tuple
+from typing import Mapping, Optional, Union
 
 from ldclient.impl.datasystem.protocolv2 import (
     DeleteObject,
     EventName,
+    Goodbye,
     PutObject,
     has_unsupported_kind
 )
 from ldclient.impl.retry import FailureKind, classify_http_status
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
-    _LD_FD_FALLBACK_HEADER,
     UnsuccessfulResponseException,
     _Fail,
     _Result,
     _Success,
+    fallback_directive_from_headers,
     http_error_message,
     is_http_error_recoverable,
     log
@@ -43,9 +44,9 @@ from ldclient.interfaces import (
 
 
 # pylint: disable=too-many-branches,too-many-return-statements
-def polling_payload_to_changeset(data: dict) -> _Result[ChangeSet, str]:
+def polling_payload_to_changeset(data: dict) -> _Result[Union[ChangeSet, Goodbye], str]:
     """
-    Converts a polling payload into a ChangeSet.
+    Converts a polling payload into a ChangeSet, or into the Goodbye that ends it first.
     """
     if "events" not in data or not isinstance(data["events"], list):
         return _Fail(error="Invalid payload: 'events' key is missing or not a list")
@@ -105,6 +106,16 @@ def polling_payload_to_changeset(data: dict) -> _Result[ChangeSet, str]:
             builder.add_delete(
                 delete_object.kind, delete_object.key, delete_object.version
             )
+        elif event["event"] == EventName.GOODBYE:
+            event_data = event.get("data")
+            if not isinstance(event_data, dict):
+                return _Fail(error="Invalid payload: 'goodbye' data must be an object")
+            try:
+                goodbye = Goodbye.from_dict(event_data)
+            except ValueError as err:
+                return _Fail(error="Invalid JSON in goodbye", exception=err)
+            log.info("Polling response sent goodbye: %s", goodbye.reason)
+            return _Success(goodbye)
         elif event["event"] == EventName.PAYLOAD_TRANSFERRED:
             try:
                 selector = Selector.from_dict(event["data"])
@@ -156,8 +167,17 @@ def fdv1_polling_payload_to_changeset(data: dict) -> _Result[ChangeSet, str]:
     return _Success(builder.finish(selector))
 
 
+@dataclass(frozen=True)
+class PollingResponse:
+    """A successful FDv2 polling response."""
+
+    change_set: ChangeSet
+    headers: Mapping
+    goodbye: Optional[Goodbye] = None
+
+
 def polling_result_to_basis(
-    result: _Result[Tuple[ChangeSet, Mapping], str]
+    result: _Result[PollingResponse, str]
 ) -> BasisResult:
     """
     Convert a requester fetch result into a Basis, or a failure. Used by both
@@ -186,17 +206,25 @@ def polling_result_to_basis(
             headers=result.headers,
         )
 
-    (change_set, headers) = result.value
+    change_set = result.value.change_set
+    headers = result.value.headers
 
     env_id = headers.get(_LD_ENVID_HEADER)
     if not isinstance(env_id, str):
         env_id = None
 
+    fallback, fallback_ttl = fallback_directive_from_headers(headers)
+    goodbye = result.value.goodbye
+    # The goodbye's own directive takes precedence over one in the headers.
+    if goodbye is not None and goodbye.fallback_to_fdv1:
+        fallback, fallback_ttl = True, goodbye.fallback_ttl
+
     basis = Basis(
         change_set=change_set,
         persist=change_set.selector.is_defined(),
         environment_id=env_id,
-        fallback_to_fdv1=headers.get(_LD_FD_FALLBACK_HEADER) == 'true',
+        fallback_to_fdv1=fallback,
+        fallback_ttl=fallback_ttl,
     )
 
     return _Success(value=basis)
@@ -218,15 +246,15 @@ class PollAction(Enum):
 @dataclass
 class PollDecision:
     """
-    The update a polling synchronizer emits after a fetch, and how its loop
-    should proceed.
+    The update a polling synchronizer emits after a fetch, or None if it emits
+    none, and how its loop should proceed.
     """
-    update: Update
+    update: Optional[Update]
     control: PollAction
 
 
 def map_polling_result(
-    result: _Result[Tuple[ChangeSet, Mapping], str]
+    result: _Result[PollingResponse, str]
 ) -> PollDecision:
     """
     Convert a requester fetch result into the update a polling synchronizer
@@ -234,11 +262,10 @@ def map_polling_result(
     polling synchronizers.
     """
     if isinstance(result, _Fail):
-        fallback = None
+        fallback, fallback_ttl = fallback_directive_from_headers(result.headers)
         envid = None
 
         if result.headers is not None:
-            fallback = result.headers.get(_LD_FD_FALLBACK_HEADER) == 'true'
             envid = result.headers.get(_LD_ENVID_HEADER)
 
         if isinstance(result.exception, UnsuccessfulResponseException):
@@ -255,7 +282,8 @@ def map_polling_result(
             update = Update(
                 state=DataSourceState.INTERRUPTED,
                 error=error_info,
-                fallback_to_fdv1=bool(fallback),
+                fallback_to_fdv1=fallback,
+                fallback_ttl=fallback_ttl,
                 environment_id=envid,
                 unexpected_failure=unexpected,
             )
@@ -273,19 +301,40 @@ def map_polling_result(
             Update(
                 state=DataSourceState.INTERRUPTED,
                 error=error_info,
-                fallback_to_fdv1=bool(fallback),
+                fallback_to_fdv1=fallback,
+                fallback_ttl=fallback_ttl,
                 environment_id=envid,
             ),
             PollAction.WAIT_BREAK_IF_SET,
         )
 
-    (change_set, headers) = result.value
+    change_set = result.value.change_set
+    headers = result.value.headers
+    goodbye = result.value.goodbye
+    fallback, fallback_ttl = fallback_directive_from_headers(headers)
+    if goodbye is not None:
+        # The goodbye's own directive takes precedence over one in the headers.
+        if goodbye.fallback_to_fdv1:
+            fallback, fallback_ttl = True, goodbye.fallback_ttl
+        if not fallback:
+            return PollDecision(None, PollAction.WAIT_BREAK_IF_SET)
+        return PollDecision(
+            Update(
+                state=DataSourceState.INTERRUPTED,
+                fallback_to_fdv1=True,
+                fallback_ttl=fallback_ttl,
+                environment_id=headers.get(_LD_ENVID_HEADER),
+            ),
+            PollAction.BREAK,
+        )
+
     return PollDecision(
         Update(
             state=DataSourceState.VALID,
             change_set=change_set,
             environment_id=headers.get(_LD_ENVID_HEADER),
-            fallback_to_fdv1=headers.get(_LD_FD_FALLBACK_HEADER) == 'true',
+            fallback_to_fdv1=fallback,
+            fallback_ttl=fallback_ttl,
         ),
         PollAction.WAIT_BREAK_IF_SET,
     )

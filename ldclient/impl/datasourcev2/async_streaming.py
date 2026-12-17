@@ -27,8 +27,8 @@ from ldclient.impl.datasystem import DiagnosticAccumulator, DiagnosticSource
 from ldclient.impl.retry import STREAMING_RESET_INTERVAL, AfterHealthyFor
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
-    _LD_FD_FALLBACK_HEADER,
     current_time_millis,
+    fallback_directive_from_headers,
     log,
     monotonic_seconds
 )
@@ -166,6 +166,8 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
         # or error re-emits the signal and halts the stream, even when that event has no
         # directive header of its own.
         fallback_requested = False
+        # The Fallback TTL of the latched directive, or None if it carried none.
+        fallback_ttl: Optional[float] = None
         # Measures how long the stream has been healthy, for the reset threshold.
         reset_policy = AfterHealthyFor(STREAMING_RESET_INTERVAL)
         # True once the current healthy stretch has reported its reset.
@@ -191,7 +193,7 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
 
                     (update, should_continue) = await self._handle_error(action.error, envid)
                     if update is not None:
-                        yield with_fallback_signal(update, fallback_requested)
+                        yield with_fallback_signal(update, fallback_requested, fallback_ttl)
 
                     # Once the FDv1 Fallback Directive is latched, do not retry the
                     # FDv2 endpoint, even when the failure itself looks recoverable.
@@ -201,8 +203,10 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
 
                 if isinstance(action, Start) and action.headers is not None:
                     envid = action.headers.get(_LD_ENVID_HEADER, envid)
-                    if action.headers.get(_LD_FD_FALLBACK_HEADER) == 'true':
+                    fallback, ttl = fallback_directive_from_headers(action.headers)
+                    if fallback:
                         fallback_requested = True
+                        fallback_ttl = ttl
 
                 if not isinstance(action, Event):
                     continue
@@ -210,14 +214,14 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
                 try:
                     update = process_message(action, change_set_builder, envid)
                     if update is not None:
-                        reset_policy.note_healthy()
-                        self._record_stream_init(False)
-                        self._connection_attempt_start_time = None
-                        if fallback_requested:
-                            # The completed update is the natural moment to honor
-                            # the latched directive: yield once with the signal,
-                            # then halt — the consumer will switch to FDv1.
-                            yield with_fallback_signal(update, fallback_requested)
+                        if update.state == DataSourceState.VALID:
+                            reset_policy.note_healthy()
+                            self._record_stream_init(False)
+                            self._connection_attempt_start_time = None
+                        if fallback_requested or update.fallback_to_fdv1:
+                            # An update that carries a directive, or completes a payload after one was
+                            # latched, ends the stream: yield it once, then halt so the consumer switches to FDv1.
+                            yield with_fallback_signal(update, fallback_requested, fallback_ttl)
                             break
                         yield update
                 except json.decoder.JSONDecodeError as e:
@@ -230,7 +234,7 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
 
                     (update, should_continue) = await self._handle_error(e, envid)
                     if update is not None:
-                        yield with_fallback_signal(update, fallback_requested)
+                        yield with_fallback_signal(update, fallback_requested, fallback_ttl)
                     if fallback_requested or not should_continue:
                         break
                 except Exception as e:  # pylint: disable=broad-except
@@ -248,7 +252,7 @@ class AsyncStreamingDataSource(AsyncSynchronizer, DiagnosticSource):
                         ),
                         fallback_to_fdv1=False,
                         environment_id=envid,
-                    ), fallback_requested)
+                    ), fallback_requested, fallback_ttl)
                     if fallback_requested:
                         break
         finally:

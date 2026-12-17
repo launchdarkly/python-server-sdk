@@ -20,11 +20,13 @@ from ldclient.config import (
 from ldclient.datasystem import file_ds_builder
 from ldclient.feature_store import InMemoryFeatureStore
 from ldclient.impl.datasourcev2.polling import PollingDataSource
+from ldclient.impl.datasourcev2.polling_common import PollingResponse
 from ldclient.impl.datasystem import DataAvailability, fdv2_common
 from ldclient.impl.datasystem.fdv2 import FDv2
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
     _LD_FD_FALLBACK_HEADER,
+    _LD_FD_FALLBACK_TTL_HEADER,
     UnsuccessfulResponseException,
     _Fail,
     _Success
@@ -954,6 +956,35 @@ def test_fdv2_initializer_fallback_waits_out_the_fallback_ttl(short_fallback_ttl
     fdv2.stop()
 
 
+def test_fdv2_initializer_fallback_uses_the_server_fallback_ttl():
+    # The initializer requests a fallback to FDv1 for 1 second.
+    init = _StaticInitializer(
+        "fallback-initializer",
+        _Fail(
+            error="boom",
+            exception=None,
+            headers={_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '1'},
+        ),
+    )
+    builder = _ScriptedBuilder([
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("fdv2-flag", False).change_set)],
+    ])
+    data_system_config = DataSystemConfig(initializers=[_InitializerBuilder(init)], synchronizers=[builder])
+    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system with an initializer that requests a fallback to FDv1, which is not configured.
+    started = time.monotonic()
+    fdv2.start(Event())
+
+    # The FDv2 synchronizer runs once the server's Fallback TTL has elapsed.
+    assert flag_seen.wait(3), "The synchronizer did not run after the server's Fallback TTL"
+    # The flag arrived after the 1-second TTL.
+    assert time.monotonic() - started >= 1
+    fdv2.stop()
+
+
 def test_fdv2_restarts_after_the_server_fallback_ttl():
     builder = _ScriptedBuilder([
         # The first run requests a fallback to FDv1 for 200 ms.
@@ -1011,7 +1042,7 @@ def test_fdv2_keeps_fdv1_polling_after_a_directive_on_an_error():
         # The first FDv1 poll fails with a 503 that carries another directive.
         [_Fail(error="error", exception=UnsuccessfulResponseException(503), headers={_LD_FD_FALLBACK_HEADER: 'true'})],
         # Every later poll delivers a flag.
-        repeat(_Success(value=(_basis_with_one_flag("fdv1-flag", False).change_set, {}))),
+        repeat(_Success(value=PollingResponse(_basis_with_one_flag("fdv1-flag", False).change_set, {}))),
     ))
     fdv1 = MockDataSourceBuilder(PollingDataSource(poll_interval=0.01, requester=requester))
     data_system_config = DataSystemConfig(initializers=None, synchronizers=[primary], fdv1_fallback_synchronizer=fdv1)
@@ -1125,8 +1156,8 @@ def test_fdv2_with_no_synchronizers_ends_after_the_fallback_ttl(short_fallback_t
 def test_fdv2_synchronizer_fallback_on_success_with_payload():
     """
     When a synchronizer emits a Valid update carrying both a ChangeSet and the
-    FDv1 fallback signal, the SDK must apply the payload before terminally
-    handing off to the FDv1 Fallback Synchronizer.
+    FDv1 fallback signal, the SDK must apply the payload before handing off
+    to the FDv1 Fallback Synchronizer.
     """
     builder = ChangeSetBuilder()
     builder.start(IntentCode.TRANSFER_FULL)

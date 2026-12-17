@@ -22,6 +22,7 @@ from ldclient.impl.datasystem.async_fdv2 import (
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
     _LD_FD_FALLBACK_HEADER,
+    _LD_FD_FALLBACK_TTL_HEADER,
     _Fail,
     _Success
 )
@@ -554,8 +555,8 @@ async def test_async_fdv2_disabled_immediately_signals_ready():
 
 class ListAsyncSynchronizer:
     """An async synchronizer that yields a fixed list of updates and then
-    completes. A completed iterator signals a permanent failure to the
-    coordinator, so the coordinator moves on to the next synchronizer."""
+    completes. A completed iterator signals an unexpected failure to the
+    coordinator, so the coordinator parks it and moves on to the next synchronizer."""
 
     def __init__(self, name: str, updates: List[Update]):
         self._name = name
@@ -751,6 +752,31 @@ async def test_async_fdv2_initializer_fallback_waits_out_the_fallback_ttl(short_
 
     # The data system never reported OFF.
     assert DataSourceState.OFF not in states
+    await fdv2.stop()
+
+
+@pytest.mark.asyncio
+async def test_async_fdv2_initializer_fallback_uses_the_server_fallback_ttl():
+    # The initializer requests a fallback to FDv1 for 1 second.
+    init = MockAsyncInitializer(_Fail(
+        error="boom",
+        exception=None,
+        headers={_LD_FD_FALLBACK_HEADER: 'true', _LD_FD_FALLBACK_TTL_HEADER: '1'},
+    ))
+    builder = _ScriptedAsyncBuilder([[_make_valid_update()]])
+    data_system_config = DataSystemConfig(initializers=[MockAsyncInitializerBuilder(init)], synchronizers=[builder])
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), data_system_config)
+    flag_seen = asyncio.Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system with an initializer that requests a fallback to FDv1, which is not configured.
+    started = time.monotonic()
+    fdv2.start(asyncio.Event())
+
+    # The FDv2 synchronizer runs once the server's Fallback TTL has elapsed.
+    await asyncio.wait_for(flag_seen.wait(), timeout=3)
+    # The flag arrived after the 1-second TTL.
+    assert time.monotonic() - started >= 1
     await fdv2.stop()
 
 

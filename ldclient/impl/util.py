@@ -4,7 +4,7 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Dict, Generic, Mapping, Optional, TypeVar, Union
+from typing import Any, Dict, Generic, Mapping, Optional, Tuple, TypeVar, Union
 from urllib.parse import urlparse, urlunparse
 
 from ldclient.impl.http import SYNC_USER_AGENT, _base_headers
@@ -44,6 +44,26 @@ _VALID_CHARACTERS_REGEX = re.compile(r"[^a-zA-Z0-9._-]")
 
 _LD_ENVID_HEADER = 'X-LD-EnvID'
 _LD_FD_FALLBACK_HEADER = 'X-LD-FD-Fallback'
+_LD_FD_FALLBACK_TTL_HEADER = 'X-LD-FD-Fallback-TTL'
+
+
+def fallback_directive_from_headers(headers: Optional[Mapping]) -> Tuple[bool, Optional[float]]:
+    """
+    Returns whether the headers carry the FDv1 Fallback Directive, and the directive's Fallback TTL in seconds.
+    The TTL is None if there is no directive, or if the TTL header is missing or not a whole number.
+    """
+    if headers is None:
+        return False, None
+    directive = headers.get(_LD_FD_FALLBACK_HEADER)
+    if directive is None or directive.lower() != 'true':
+        return False, None
+    value = headers.get(_LD_FD_FALLBACK_TTL_HEADER)
+    if value is None:
+        return True, None
+    try:
+        return True, int(value)
+    except ValueError:
+        return True, None
 
 
 def validate_application_info(application: dict, logger: logging.Logger) -> dict:
