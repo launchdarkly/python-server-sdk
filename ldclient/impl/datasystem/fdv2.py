@@ -544,12 +544,18 @@ class FDv2(_FDv2Base, DataSystem):
                 while not self._stop_event.is_set():
                     if synchronizers.current_index < 0:
                         # Nothing is eligible, so wait for an unpark or the end of the FDv1 fallback.
-                        wake_time = synchronizers.earliest_unpark_time()
-                        if wake_time is None:
+                        unpark_time = synchronizers.earliest_unpark_time()
+                        fallback_end_time = synchronizers.fdv1_fallback_end_time()
+                        if unpark_time is not None:
+                            wake_time = unpark_time if fallback_end_time is None else min(unpark_time, fallback_end_time)
+                            delay = wake_time - monotonic_seconds()
+                            log.warning("All synchronizers are backing off; the next attempt is in %ds", delay)
+                        elif fallback_end_time is not None:
+                            delay = fallback_end_time - monotonic_seconds()
+                            log.warning("No synchronizer is available until the FDv1 fallback ends in %ds", delay)
+                        else:
                             log.warning("No synchronizers are eligible")
                             break
-                        delay = wake_time - monotonic_seconds()
-                        log.warning("All synchronizers are backing off; the next attempt is in %ds", delay)
                         self._data_source_status_provider.update_status(DataSourceState.INTERRUPTED, None)
                         if self._stop_event.wait(max(delay, 0)):
                             break

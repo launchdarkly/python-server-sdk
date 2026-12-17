@@ -312,14 +312,13 @@ class _SynchronizerList(Generic[T]):
         return jittered(_FAILOVER_DELAY)
 
     def earliest_unpark_time(self) -> Optional[float]:
-        """
-        Returns the monotonic time of the earliest unpark, or of the end of the fallback to FDv1 if
-        that is sooner. Returns None if no synchronizer is parked and no fallback is in effect.
-        """
+        """Returns the monotonic time of the earliest unpark, or None if no synchronizer is parked."""
         times = [slot.unpark_time for slot in self._slots if not slot.excluded and slot.unpark_time is not None]
-        if self._fdv1_fallback_until is not None:
-            times.append(self._fdv1_fallback_until)
         return min(times) if times else None
+
+    def fdv1_fallback_end_time(self) -> Optional[float]:
+        """Returns the monotonic time at which the fallback to FDv1 ends, or None if no fallback is in effect."""
+        return self._fdv1_fallback_until
 
     def fall_back_to_fdv1(self, ttl: float) -> None:
         """
