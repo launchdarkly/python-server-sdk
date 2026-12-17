@@ -152,6 +152,20 @@ class AfterConsecutiveSuccesses(ResetPolicy):
         return self._successes >= self._count
 
 
+def jittered(delay: float) -> float:
+    """Returns ``delay`` less a random jitter of up to half of it."""
+    return delay - random.random() * delay / 2
+
+
+def backoff_delay(min_delay: float, max_delay: float, attempts: int) -> float:
+    """
+    Returns the wait before a retry: ``min_delay * 2 ** (attempts - 1)``, no
+    greater than ``max_delay``, less a random jitter of up to half of it.
+    """
+    exponent = min(max(attempts - 1, 0), _MAX_BACKOFF_EXPONENT)
+    return jittered(min(min_delay * (2**exponent), max_delay))
+
+
 class RetryState:
     """
     Tracks how long a data source should wait before its next attempt.
@@ -234,11 +248,8 @@ class RetryState:
         else:
             self._attempts += 1
 
-        exponent = min(max(self._attempts - 1, 0), _MAX_BACKOFF_EXPONENT)
-        delay = min(self._min_delay * (2**exponent), self._max_delay)
-        jitter = random.random() * delay / 2
-
-        self._next_delay = max(delay - jitter, self._operating_cadence)
+        delay = backoff_delay(self._min_delay, self._max_delay, self._attempts)
+        self._next_delay = max(delay, self._operating_cadence)
 
     def record_success(self) -> None:
         """

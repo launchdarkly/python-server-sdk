@@ -75,6 +75,7 @@ async def handle_status(request: aiohttp.web.Request) -> aiohttp.web.Response:
             'flag-overrides',
             'retry-conformance-fdv1-streaming',
             'retry-conformance-fdv1-polling',
+            'retry-conformance-fdv2',
             'service-endpoints',
             'wrapper',
             'http-proxy',

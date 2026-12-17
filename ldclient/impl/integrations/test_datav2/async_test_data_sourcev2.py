@@ -54,13 +54,14 @@ class _AsyncTestDataSourceV2:
         initial_result = self._make_basis()
         if isinstance(initial_result, _Fail):
             yield Update(
-                state=DataSourceState.OFF,
+                state=DataSourceState.INTERRUPTED,
                 error=DataSourceErrorInfo(
                     kind=DataSourceErrorKind.STORE_ERROR,
                     status_code=0,
                     time=current_time_millis(),
                     message=initial_result.error,
                 ),
+                unexpected_failure=True,
             )
             return
 
@@ -127,13 +128,14 @@ class _AsyncTestDataSourceV2:
         except Exception as e:
             self._enqueue(
                 Update(
-                    state=DataSourceState.OFF,
+                    state=DataSourceState.INTERRUPTED,
                     error=DataSourceErrorInfo(
                         kind=DataSourceErrorKind.STORE_ERROR,
                         status_code=0,
                         time=current_time_millis(),
                         message=f"Error processing flag update: {str(e)}",
                     ),
+                    unexpected_failure=True,
                 )
             )
 

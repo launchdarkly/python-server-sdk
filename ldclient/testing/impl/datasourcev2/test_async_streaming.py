@@ -10,6 +10,7 @@ from ld_eventsource.http import HTTPStatusError
 from ld_eventsource.sse_client import Event, Fault
 
 from ldclient.config import Config
+from ldclient.impl import retry
 from ldclient.impl.datasourcev2 import async_streaming
 from ldclient.impl.datasourcev2.async_streaming import (
     STREAMING_ENDPOINT,
@@ -23,6 +24,7 @@ from ldclient.impl.datasystem.protocolv2 import (
     Goodbye,
     PutObject
 )
+from ldclient.impl.retry import STREAMING_RESET_INTERVAL
 from ldclient.impl.util import _LD_ENVID_HEADER, _LD_FD_FALLBACK_HEADER
 from ldclient.interfaces import (
     ChangeType,
@@ -255,19 +257,25 @@ async def test_recoverable_fault_yields_interrupted_and_continues():
 
 
 @pytest.mark.asyncio
-async def test_unrecoverable_fault_yields_off_and_halts():
+async def test_unexpected_fault_reports_unexpected_failure_and_halts():
     src = make_streaming_data_source()
 
     actions = [
+        # A 401, which is an unexpected failure.
         Fault(error=HTTPStatusError(401)),
+        # A complete payload that must not be processed after the 401.
         server_intent_event(IntentCode.TRANSFER_FULL),
         put_object_event("flag-1"),
         payload_transferred_event(),
     ]
 
+    # Run the synchronizer through the actions.
     updates = await collect_updates(src, actions)
+
+    # It stops after one update that reports an unexpected failure.
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is True
     assert src._running is False
 
 
@@ -277,13 +285,19 @@ async def test_fault_with_fallback_header_halts_with_signal():
 
     headers = {_LD_FD_FALLBACK_HEADER: 'true', _LD_ENVID_HEADER: 'env1'}
     actions = [
+        # A 503 that carries the fallback directive.
         Fault(error=HTTPStatusError(503, headers=headers)),
+        # An event that must not be processed after the directive.
         server_intent_event(IntentCode.TRANSFER_FULL),
     ]
 
+    # Run the synchronizer through the actions.
     updates = await collect_updates(src, actions)
+
+    # It stops after one normal-failure update that carries the directive and environment ID.
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is False
     assert updates[0].fallback_to_fdv1 is True
     assert updates[0].environment_id == 'env1'
 
@@ -549,3 +563,90 @@ async def test_envid_preserved_across_headerless_reconnect_start():
     assert len(updates) == 2
     assert updates[0].environment_id == 'my-env'
     assert updates[1].environment_id == 'my-env'
+
+
+class _FrozenClock:
+    """Stands in for the ``time`` module that the retry module reads."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    frozen = _FrozenClock()
+    with mock.patch.object(retry, 'time', frozen):
+        yield frozen
+
+
+@pytest.mark.asyncio
+async def test_reports_reset_threshold_once_on_a_message_after_the_reset_interval(clock):
+    def actions():
+        # A payload starts healthy operation.
+        yield server_intent_event(IntentCode.TRANSFER_FULL)
+        yield payload_transferred_event()
+        # Two heartbeats arrive after the stream has been healthy for the reset interval.
+        clock.now += STREAMING_RESET_INTERVAL
+        yield Event(event=EventName.HEARTBEAT)
+        yield Event(event=EventName.HEARTBEAT)
+
+    # Run the synchronizer through the actions.
+    updates = await collect_updates(make_streaming_data_source(), actions())
+
+    # The payload update does not meet the threshold.
+    assert len(updates) == 2
+    assert updates[0].reset_threshold_met is False
+
+    # The first heartbeat reports the threshold on a valid update with no data.
+    assert updates[1].state == DataSourceState.VALID
+    assert updates[1].reset_threshold_met is True
+    assert updates[1].change_set is None
+
+
+@pytest.mark.asyncio
+async def test_reports_reset_threshold_before_a_failure_after_the_reset_interval(clock):
+    def actions():
+        # A payload starts healthy operation.
+        yield server_intent_event(IntentCode.TRANSFER_FULL)
+        yield payload_transferred_event()
+        # A normal error arrives after the stream has been healthy for the reset interval.
+        clock.now += STREAMING_RESET_INTERVAL
+        yield Fault(error=HTTPStatusError(500))
+
+    # Run the synchronizer through the actions.
+    updates = await collect_updates(make_streaming_data_source(), actions())
+
+    # The threshold that was met before the failure is reported first.
+    assert len(updates) == 3
+    assert updates[1].state == DataSourceState.VALID
+    assert updates[1].reset_threshold_met is True
+
+    # The failure is reported after it.
+    assert updates[2].state == DataSourceState.INTERRUPTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [Fault(error=HTTPStatusError(500)), Fault(error=None)])
+async def test_a_stream_failure_restarts_the_reset_measurement(clock, fault):
+    def actions():
+        # A payload starts healthy operation.
+        yield server_intent_event(IntentCode.TRANSFER_FULL)
+        yield payload_transferred_event()
+        # The stream fails just before the reset interval.
+        clock.now += STREAMING_RESET_INTERVAL - 1
+        yield fault
+        # A new payload starts healthy operation again.
+        yield server_intent_event(IntentCode.TRANSFER_FULL)
+        yield payload_transferred_event()
+        # A heartbeat arrives just before the reset interval of the new stretch.
+        clock.now += STREAMING_RESET_INTERVAL - 1
+        yield Event(event=EventName.HEARTBEAT)
+
+    # Run the synchronizer through the actions.
+    updates = await collect_updates(make_streaming_data_source(), actions())
+
+    # No update reports the threshold, because no healthy stretch lasted the interval.
+    assert not any(u.reset_threshold_met for u in updates)

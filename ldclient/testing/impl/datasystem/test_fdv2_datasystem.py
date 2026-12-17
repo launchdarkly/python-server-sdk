@@ -3,8 +3,10 @@
 import logging
 import os
 import tempfile
+import time
+from itertools import chain, repeat
 from threading import Event, Timer
-from typing import List
+from typing import List, Union
 
 import pytest
 from mock import Mock
@@ -17,11 +19,13 @@ from ldclient.config import (
 )
 from ldclient.datasystem import file_ds_builder
 from ldclient.feature_store import InMemoryFeatureStore
-from ldclient.impl.datasystem import DataAvailability
+from ldclient.impl.datasourcev2.polling import PollingDataSource
+from ldclient.impl.datasystem import DataAvailability, fdv2_common
 from ldclient.impl.datasystem.fdv2 import FDv2
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
     _LD_FD_FALLBACK_HEADER,
+    UnsuccessfulResponseException,
     _Fail,
     _Success
 )
@@ -41,6 +45,10 @@ from ldclient.interfaces import (
     Synchronizer,
     Update
 )
+from ldclient.testing.impl.datasourcev2.test_polling_synchronizer import (
+    ListBasedRequester
+)
+from ldclient.testing.test_util import no_retry_jitter
 from ldclient.versioned_data_kind import FEATURES
 
 
@@ -77,6 +85,70 @@ class _InitializerBuilder(DataSourceBuilder):  # pylint: disable=too-few-public-
 
     def build(self, config: DataSourceBuilderConfig) -> Initializer:  # pylint: disable=unused-argument
         return self._initializer
+
+
+class _ScriptedSynchronizer(Synchronizer):
+    """A test synchronizer that yields fixed updates, then waits until it is stopped."""
+
+    def __init__(self, updates: List[Update]):
+        self._updates = updates
+        self._stopped = Event()
+
+    @property
+    def name(self) -> str:
+        return "scripted"
+
+    def sync(self, _: SelectorStore):
+        yield from self._updates
+        self._stopped.wait()
+
+    def stop(self):
+        self._stopped.set()
+
+
+class _ScriptedBuilder(DataSourceBuilder):
+    """Builds a synchronizer from each list of updates or exception, repeating the last as many times as needed."""
+
+    def __init__(self, scripts: List[Union[List[Update], Exception]]):
+        self._scripts = scripts
+        self.build_count = 0
+
+    def build(self, _: DataSourceBuilderConfig) -> Synchronizer:
+        script = self._scripts[min(self.build_count, len(self._scripts) - 1)]
+        self.build_count += 1
+        if isinstance(script, Exception):
+            raise script
+        return _ScriptedSynchronizer(script)
+
+
+@pytest.fixture
+def short_park_delays(monkeypatch):
+    """Shortens the park delay to 200 ms and the failover delay to 10 ms, with no jitter."""
+    monkeypatch.setattr(fdv2_common, "EXTENDED_INITIAL_DELAY", 0.2)
+    monkeypatch.setattr(fdv2_common, "EXTENDED_CEILING_DELAY", 0.2)
+    monkeypatch.setattr(fdv2_common, "_FAILOVER_DELAY", 0.01)
+    with no_retry_jitter():
+        yield
+
+
+@pytest.fixture
+def short_fallback_ttl(monkeypatch):
+    """Shortens the default Fallback TTL to 200 ms, with no jitter."""
+    monkeypatch.setattr(fdv2_common, "_FDV1_FALLBACK_TTL", 0.2)
+    with no_retry_jitter():
+        yield
+
+
+class _SteppingClock:
+    """Stands in for monotonic_seconds, moving ``step`` seconds forward on every read."""
+
+    def __init__(self, step: float):
+        self.now = 1000.0
+        self.step = step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
 
 
 @pytest.mark.parametrize("with_flag", [False, True])
@@ -286,7 +358,7 @@ def test_fdv2_data_availability_is_refreshed_with_data():
     assert fdv2.target_availability.at_least(DataAvailability.REFRESHED)
 
 
-def test_fdv2_fallsback_to_secondary_synchronizer():
+def test_fdv2_fallsback_to_secondary_synchronizer(short_park_delays):
     mock: Synchronizer = Mock()
     mock.sync.return_value = iter([])  # Empty iterator to simulate no data
     td = TestDataV2.data_source()
@@ -321,30 +393,95 @@ def test_fdv2_fallsback_to_secondary_synchronizer():
     assert changes[1].key == "feature-flag"
 
 
-def test_fdv2_shutdown_down_if_both_synchronizers_fail():
-    mock: Synchronizer = Mock()
-    mock.sync.return_value = iter([])  # Empty iterator to simulate no data
+def test_fdv2_restarts_a_parked_synchronizer(short_park_delays):
+    unexpected = Update(state=DataSourceState.INTERRUPTED, unexpected_failure=True)
+    primary = _ScriptedBuilder([
+        # The first run reports an unexpected failure.
+        [unexpected],
+        # The run after the park delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("restarted-flag", False).change_set)],
+    ])
+    # Every run of the fallback reports an unexpected failure.
+    fallback = _ScriptedBuilder([[unexpected]])
     td = TestDataV2.data_source()
     td.update(td.flag("feature-flag").on(True))
-    data_system_config = DataSystemConfig(
-        initializers=[td.builder],
-        synchronizers=[MockDataSourceBuilder(mock), MockDataSourceBuilder(mock)],  # Both synchronizers fail
-    )
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=[td.builder], synchronizers=[primary, fallback]))
 
-    changed = Event()
+    states: List[DataSourceState] = []
+    fdv2.data_source_status_provider.add_listener(lambda status: states.append(status.state))
+    restarted = Event()
 
-    def listener(status: DataSourceStatus):
-        if status.state == DataSourceState.OFF:
-            changed.set()
+    def listener(flag_change: FlagChange):
+        if flag_change.key == "restarted-flag":
+            restarted.set()
 
-    set_on_ready = Event()
-    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
-    fdv2.data_source_status_provider.add_listener(listener)
-    fdv2.start(set_on_ready)
-    assert set_on_ready.wait(1), "Data system did not become ready in time"
+    fdv2.flag_change_listeners.add(listener)
 
-    assert changed.wait(1), "Data system did not shut down in time"
-    assert fdv2.data_source_status_provider.status.state == DataSourceState.OFF
+    # Start the data system and wait for the primary to run again after both synchronizers are parked.
+    fdv2.start(Event())
+    assert restarted.wait(2), "The parked primary synchronizer did not run again"
+
+    # Each synchronizer failed once before the primary ran again.
+    assert primary.build_count == 2
+    assert fallback.build_count == 1
+
+    # The data system never reported OFF.
+    assert DataSourceState.OFF not in states
+    fdv2.stop()
+
+
+def test_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_delays):
+    builder = _ScriptedBuilder([
+        # The first build fails.
+        RuntimeError("build failed"),
+        # The build after the park delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("built-flag", False).change_set)],
+    ])
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+    statuses: List[DataSourceStatus] = []
+    fdv2.data_source_status_provider.add_listener(statuses.append)
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system with a synchronizer whose first build fails.
+    fdv2.start(Event())
+
+    # The synchronizer is built again after its park delay and delivers its flag.
+    assert flag_seen.wait(2), "The synchronizer was not built again after it failed to build"
+    assert builder.build_count == 2
+
+    # The status reported the build error.
+    assert any(status.error is not None and "build failed" in status.error.message for status in statuses)
+
+    fdv2.stop()
+
+
+def test_fdv2_reset_threshold_resets_the_park_delay(monkeypatch):
+    # The park delay starts at 50 ms and doubles with each park, up to the default ceiling.
+    monkeypatch.setattr(fdv2_common, "EXTENDED_INITIAL_DELAY", 0.05)
+    monkeypatch.setattr(fdv2_common, "_FAILOVER_DELAY", 0.01)
+    # Each of the first six runs meets its reset threshold, then reports an unexpected failure.
+    failing_run = [
+        Update(state=DataSourceState.VALID, reset_threshold_met=True),
+        Update(state=DataSourceState.INTERRUPTED, unexpected_failure=True),
+    ]
+    builder = _ScriptedBuilder([failing_run] * 6 + [
+        # The seventh run delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("restarted-flag", False).change_set)],
+    ])
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the seventh run.
+    with no_retry_jitter():
+        fdv2.start(Event())
+        # Each park lasts 50 ms. Without the resets, the six parks would last over 3 seconds.
+        assert flag_seen.wait(2), "The park delay was not reset"
+
+    # The synchronizer ran seven times.
+    assert builder.build_count == 7
+    fdv2.stop()
 
 
 def test_fdv2_falls_back_to_fdv1_on_polling_error_with_header():
@@ -780,12 +917,7 @@ def test_fdv2_initializer_fallback_with_payload_engages_fdv1_synchronizer():
     assert fdv1_flag_seen.wait(1), "FDv1 fallback synchronizer did not run after directive"
 
 
-def test_fdv2_initializer_fallback_without_fdv1_configured_transitions_to_off():
-    """
-    When an initializer signals FDv1 fallback but no FDv1 Fallback Synchronizer
-    is configured, the data source status must transition to OFF rather than
-    silently dropping the directive or stalling at INITIALIZING.
-    """
+def test_fdv2_initializer_fallback_waits_out_the_fallback_ttl(short_fallback_ttl):
     init = _StaticInitializer(
         "fallback-initializer-no-fdv1",
         _Fail(
@@ -794,33 +926,200 @@ def test_fdv2_initializer_fallback_without_fdv1_configured_transitions_to_off():
             headers={_LD_FD_FALLBACK_HEADER: 'true'},
         ),
     )
-
-    # An FDv2 synchronizer that would otherwise be tried -- it must not run.
-    fdv2_sync_mock: Synchronizer = Mock()
-    fdv2_sync_mock.name = "fdv2-sync-should-not-run"
-    fdv2_sync_mock.stop = Mock()
-    fdv2_sync_mock.sync.return_value = iter([])
-
+    builder = _ScriptedBuilder([
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("fdv2-flag", False).change_set)],
+    ])
     data_system_config = DataSystemConfig(
         initializers=[_InitializerBuilder(init)],
-        synchronizers=[MockDataSourceBuilder(fdv2_sync_mock)],
+        synchronizers=[builder],
         fdv1_fallback_synchronizer=None,
     )
-
-    off = Event()
-
-    def listener(status: DataSourceStatus):
-        if status.state == DataSourceState.OFF:
-            off.set()
-
-    set_on_ready = Event()
     fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
-    fdv2.data_source_status_provider.add_listener(listener)
+
+    states: List[DataSourceState] = []
+    fdv2.data_source_status_provider.add_listener(lambda status: states.append(status.state))
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system with an initializer that requests a fallback to FDv1, which is not configured.
+    started = time.monotonic()
+    fdv2.start(Event())
+
+    # The FDv2 synchronizer runs only once the Fallback TTL has elapsed.
+    assert flag_seen.wait(2), "The synchronizer did not run after the Fallback TTL"
+    assert time.monotonic() - started >= 0.2
+
+    # The data system never reported OFF.
+    assert DataSourceState.OFF not in states
+    fdv2.stop()
+
+
+def test_fdv2_restarts_after_the_server_fallback_ttl():
+    builder = _ScriptedBuilder([
+        # The first run requests a fallback to FDv1 for 200 ms.
+        [Update(state=DataSourceState.INTERRUPTED, fallback_to_fdv1=True, fallback_ttl=0.2)],
+        # The run after the Fallback TTL delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("fdv2-flag", False).change_set)],
+    ])
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+
+    states: List[DataSourceState] = []
+    fdv2.data_source_status_provider.add_listener(lambda status: states.append(status.state))
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system with a synchronizer that requests a fallback to FDv1, which is not configured.
+    started = time.monotonic()
+    fdv2.start(Event())
+
+    # The synchronizer runs again only once the server's Fallback TTL has elapsed.
+    assert flag_seen.wait(2), "The synchronizer did not run again after the Fallback TTL"
+    assert builder.build_count == 2
+    assert time.monotonic() - started >= 0.2
+
+    # The data system never reported OFF.
+    assert DataSourceState.OFF not in states
+    fdv2.stop()
+
+
+def test_fdv2_keeps_fdv1_running_on_a_repeated_directive():
+    # The primary requests a fallback to FDv1.
+    primary = _ScriptedBuilder([[Update(state=DataSourceState.INTERRUPTED, fallback_to_fdv1=True)]])
+    fdv1 = _ScriptedBuilder([[
+        # The FDv1 fallback reports another directive, then delivers a flag.
+        Update(state=DataSourceState.VALID, fallback_to_fdv1=True),
+        Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("fdv1-flag", False).change_set),
+    ]])
+    data_system_config = DataSystemConfig(initializers=None, synchronizers=[primary], fdv1_fallback_synchronizer=fdv1)
+    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the FDv1 fallback to deliver its flag after the second directive.
+    fdv2.start(Event())
+    assert flag_seen.wait(2), "The FDv1 fallback did not deliver its flag"
+
+    # The FDv1 fallback kept running instead of being restarted.
+    assert fdv1.build_count == 1
+    fdv2.stop()
+
+
+def test_fdv2_keeps_fdv1_polling_after_a_directive_on_an_error():
+    # The primary requests a fallback to FDv1.
+    primary = _ScriptedBuilder([[Update(state=DataSourceState.INTERRUPTED, fallback_to_fdv1=True)]])
+    requester = ListBasedRequester(results=chain(
+        # The first FDv1 poll fails with a 503 that carries another directive.
+        [_Fail(error="error", exception=UnsuccessfulResponseException(503), headers={_LD_FD_FALLBACK_HEADER: 'true'})],
+        # Every later poll delivers a flag.
+        repeat(_Success(value=(_basis_with_one_flag("fdv1-flag", False).change_set, {}))),
+    ))
+    fdv1 = MockDataSourceBuilder(PollingDataSource(poll_interval=0.01, requester=requester))
+    data_system_config = DataSystemConfig(initializers=None, synchronizers=[primary], fdv1_fallback_synchronizer=fdv1)
+    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the FDv1 fallback to deliver its flag.
+    fdv2.start(Event())
+
+    # The FDv1 fallback kept polling after the directive instead of being parked.
+    assert flag_seen.wait(2), "The FDv1 fallback did not poll again after the directive"
+    fdv2.stop()
+
+
+def test_fdv2_returns_from_fdv1_when_the_fallback_ttl_ends(monkeypatch):
+    monkeypatch.setattr("ldclient.impl.datasystem.fdv2._CONDITION_CHECK_INTERVAL", 0.05)
+    primary = _ScriptedBuilder([
+        # The first run requests a fallback to FDv1 for 200 ms.
+        [Update(state=DataSourceState.INTERRUPTED, fallback_to_fdv1=True, fallback_ttl=0.2)],
+        # The run after the fallback ends delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("fdv2-flag", False).change_set)],
+    ])
+    # The FDv1 fallback keeps running until it is stopped.
+    fdv1 = _ScriptedBuilder([[Update(state=DataSourceState.VALID)]])
+    data_system_config = DataSystemConfig(initializers=None, synchronizers=[primary], fdv1_fallback_synchronizer=fdv1)
+    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the primary to run again after the Fallback TTL ends.
+    fdv2.start(Event())
+    assert flag_seen.wait(2), "The primary did not run again after the Fallback TTL ended"
+
+    # The FDv1 fallback ran once, and the primary ran again after it.
+    assert fdv1.build_count == 1
+    assert primary.build_count == 2
+    fdv2.stop()
+
+
+def test_fdv2_falls_back_to_the_next_synchronizer(monkeypatch):
+    monkeypatch.setattr("ldclient.impl.datasystem.fdv2._CONDITION_CHECK_INTERVAL", 0.05)
+    # Each read of the clock is 11 seconds later, past the 10 seconds a synchronizer has to initialize.
+    monkeypatch.setattr(fdv2_common, "monotonic_seconds", _SteppingClock(11))
+    # The primary reports a normal failure and keeps running.
+    primary = _ScriptedBuilder([[Update(state=DataSourceState.INTERRUPTED)]])
+    # The fallback delivers a flag.
+    fallback = _ScriptedBuilder([
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("fallback-flag", False).change_set)],
+    ])
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[primary, fallback]))
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the fallback condition to move it to the fallback.
+    fdv2.start(Event())
+    assert flag_seen.wait(2), "The data system did not move to the fallback"
+
+    # Each synchronizer ran once.
+    assert primary.build_count == 1
+    assert fallback.build_count == 1
+    fdv2.stop()
+
+
+def test_fdv2_recovers_to_the_primary(monkeypatch):
+    monkeypatch.setattr("ldclient.impl.datasystem.fdv2._CONDITION_CHECK_INTERVAL", 0.05)
+    # Each read of the clock is 301 seconds later, past the 5 minutes of health that recovery needs.
+    monkeypatch.setattr(fdv2_common, "monotonic_seconds", _SteppingClock(301))
+    primary = _ScriptedBuilder([
+        # The first run reports a normal failure and keeps running.
+        [Update(state=DataSourceState.INTERRUPTED)],
+        # The run after recovery delivers a flag.
+        [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("primary-flag", False).change_set)],
+    ])
+    # The fallback is healthy.
+    fallback = _ScriptedBuilder([[Update(state=DataSourceState.VALID)]])
+    fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[primary, fallback]))
+    flag_seen = Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system and wait for the recovery condition to return it to the primary.
+    fdv2.start(Event())
+    assert flag_seen.wait(2), "The data system did not return to the primary"
+
+    # The fallback ran once, and the primary ran again after it.
+    assert primary.build_count == 2
+    assert fallback.build_count == 1
+    fdv2.stop()
+
+
+def test_fdv2_with_no_synchronizers_ends_after_the_fallback_ttl(short_fallback_ttl):
+    init = _StaticInitializer(
+        "fallback-initializer",
+        _Fail(error="boom", exception=None, headers={_LD_FD_FALLBACK_HEADER: 'true'}),
+    )
+    # No synchronizer and no FDv1 fallback is configured.
+    data_system_config = DataSystemConfig(initializers=[_InitializerBuilder(init)], synchronizers=None)
+    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
+    set_on_ready = Event()
+
+    # Start the data system with an initializer that requests a fallback to FDv1.
+    started = time.monotonic()
     fdv2.start(set_on_ready)
 
-    assert set_on_ready.wait(1), "Data system did not become ready in time"
-    assert off.wait(1), "Data source did not transition to OFF after directive without fallback"
-    fdv2_sync_mock.sync.assert_not_called()
+    # The synchronizer loop ends once the Fallback TTL elapses with nothing to run, and signals readiness as it ends.
+    assert set_on_ready.wait(2), "The synchronizer loop did not end"
+    assert time.monotonic() - started >= 0.2
+    fdv2.stop()
 
 
 def test_fdv2_synchronizer_fallback_on_success_with_payload():

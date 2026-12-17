@@ -94,13 +94,14 @@ class _TestDataSourceV2:
         initial_result = self.fetch(ss)
         if isinstance(initial_result, _Fail):
             yield Update(
-                state=DataSourceState.OFF,
+                state=DataSourceState.INTERRUPTED,
                 error=DataSourceErrorInfo(
                     kind=DataSourceErrorKind.STORE_ERROR,
                     status_code=0,
                     time=current_time_millis(),
                     message=initial_result.error,
                 ),
+                unexpected_failure=True,
             )
             return
 
@@ -125,13 +126,14 @@ class _TestDataSourceV2:
 
             except Exception as e:
                 yield Update(
-                    state=DataSourceState.OFF,
+                    state=DataSourceState.INTERRUPTED,
                     error=DataSourceErrorInfo(
                         kind=DataSourceErrorKind.UNKNOWN,
                         status_code=0,
                         time=current_time_millis(),
                         message=f"Error in test data synchronizer: {str(e)}",
                     ),
+                    unexpected_failure=True,
                 )
                 break
 
@@ -184,12 +186,13 @@ class _TestDataSourceV2:
             except Exception as e:
                 # Queue an error update
                 error_update = Update(
-                    state=DataSourceState.OFF,
+                    state=DataSourceState.INTERRUPTED,
                     error=DataSourceErrorInfo(
                         kind=DataSourceErrorKind.STORE_ERROR,
                         status_code=0,
                         time=current_time_millis(),
                         message=f"Error processing flag update: {str(e)}",
                     ),
+                    unexpected_failure=True,
                 )
                 self._update_queue.put(error_update)

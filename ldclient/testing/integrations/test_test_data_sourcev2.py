@@ -393,9 +393,10 @@ def test_closed_synchronizer_stops_yielding():
         additional_updates.append(update)
         break
 
-    # Should get exactly one error update indicating the synchronizer is closed
+    # Should get exactly one unexpected-failure update indicating the synchronizer is closed
     assert len(additional_updates) == 1
-    assert additional_updates[0].state == DataSourceState.OFF
+    assert additional_updates[0].state == DataSourceState.INTERRUPTED
+    assert additional_updates[0].unexpected_failure is True
     assert "TestDataV2 source has been closed" in additional_updates[0].error.message
 
 

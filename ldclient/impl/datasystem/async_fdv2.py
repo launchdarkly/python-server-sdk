@@ -34,7 +34,9 @@ from ldclient.impl.datasystem.fdv2_common import (
     DataStoreStatusProviderImpl,
     _FDv2Base,
     _StateAgeTracker,
+    _SynchronizerList,
     fallback_condition,
+    fdv1_fallback_ttl,
     recovery_condition
 )
 from ldclient.impl.datasystem.store import _decode
@@ -44,7 +46,12 @@ from ldclient.impl.overrides import (
     OverrideLayer,
     OverrideSinkImpl
 )
-from ldclient.impl.util import _LD_FD_FALLBACK_HEADER, _Fail, log
+from ldclient.impl.util import (
+    _LD_FD_FALLBACK_HEADER,
+    _Fail,
+    log,
+    monotonic_seconds
+)
 from ldclient.interfaces import (
     AsyncFeatureStore,
     AsyncReadOnlyStore,
@@ -58,6 +65,9 @@ from ldclient.interfaces import (
     OverrideSource
 )
 from ldclient.versioned_data_kind import VersionedDataKind
+
+# How often the fallback, recovery, and Fallback TTL deadlines are checked, in seconds.
+_CONDITION_CHECK_INTERVAL = 10
 
 
 class _AsyncFeatureStoreClientWrapper(AsyncFeatureStore):
@@ -429,29 +439,10 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
             )
 
             # Run initializers first
-            fallback_requested = await self._run_initializers(set_on_ready)
-
-            # If an initializer asked the SDK to fall back to FDv1, halt the
-            # configured FDv2 chain and switch terminally to the FDv1 Fallback
-            # Synchronizer (or transition to OFF if none is configured).
-            if fallback_requested:
-                if self._fdv1_fallback_synchronizer_builder is not None:
-                    log.warning("Falling back to FDv1 protocol")
-                    self._synchronizers = [self._fdv1_fallback_synchronizer_builder]
-                else:
-                    log.warning(
-                        "Initializer requested FDv1 fallback but none configured"
-                    )
-                    self._synchronizers = []
-                    self._data_source_status_provider.update_status(
-                        DataSourceState.OFF,
-                        self._data_source_status_provider.status.error,
-                    )
-                    set_on_ready.set()
-                    return
+            fallback_ttl = await self._run_initializers(set_on_ready)
 
             # Run synchronizers
-            await self._run_synchronizers(set_on_ready)
+            await self._run_synchronizers(set_on_ready, fallback_ttl)
 
         except Exception as e:
             log.error("Error in AsyncFDv2 main loop: %s", e)
@@ -459,22 +450,22 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
             if not set_on_ready.is_set():
                 set_on_ready.set()
 
-    async def _run_initializers(self, set_on_ready: AsyncEvent) -> bool:
+    async def _run_initializers(self, set_on_ready: AsyncEvent) -> Optional[float]:
         """
         Run initializers to get initial data.
 
-        Returns True when an initializer requested the FDv1 Fallback Directive
-        (via the X-LD-FD-Fallback response header). When that happens, any
-        accompanying payload is applied first so evaluations can serve the
-        server-provided data while the FDv1 synchronizer spins up; the caller
-        is then responsible for switching to the FDv1 Fallback Synchronizer.
+        Returns the Fallback TTL to use, in seconds, when an initializer requested
+        the FDv1 Fallback Directive, or None otherwise. When an initializer requests
+        it, any accompanying payload is applied first so evaluations can serve the
+        server-provided data while the FDv1 synchronizer spins up; the caller is
+        then responsible for switching to the FDv1 Fallback Synchronizer.
         """
         if self._data_system_config.initializers is None:
-            return False
+            return None
 
         for initializer_builder in self._data_system_config.initializers:
             if self._stop_event.is_set():
-                return False
+                return None
 
             try:
                 initializer = initializer_builder.build(self._config)
@@ -502,7 +493,7 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                                 message=basis_result.error,
                             ),
                         )
-                        return True
+                        return fdv1_fallback_ttl(None)
                     continue
 
                 basis = basis_result.value
@@ -522,100 +513,119 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                         "Initializer %s requested fallback to FDv1 protocol",
                         initializer.name,
                     )
-                    return True
+                    return fdv1_fallback_ttl(basis.fallback_ttl)
 
                 if selector_defined:
-                    return False
+                    return None
             except Exception as e:
                 log.error("Initializer failed with exception: %s", e)
         if self._store.is_memory_initialized():
             set_on_ready.set()
-        return False
+        return None
 
-    async def _run_synchronizers(self, set_on_ready: AsyncEvent):
+    async def _run_synchronizers(self, set_on_ready: AsyncEvent, fallback_ttl: Optional[float]):
         """Run synchronizers to keep data up-to-date."""
-        # If no synchronizers configured, just set ready and return
-        if len(self._synchronizers) == 0:
+        # If no synchronizers configured and no fallback in effect, just set ready and return
+        if len(self._synchronizers) == 0 and fallback_ttl is None:
             set_on_ready.set()
             return
 
         self._runner.spawn(
             "AsyncFDv2-synchronizers",
-            lambda: self._synchronizer_loop(set_on_ready),
+            lambda: self._synchronizer_loop(set_on_ready, fallback_ttl),
         )
 
-    async def _synchronizer_loop(self, set_on_ready: AsyncEvent):
+    async def _synchronizer_loop(self, set_on_ready: AsyncEvent, fallback_ttl: Optional[float]):
         try:
-            # Make a working copy of the synchronizers list
-            synchronizers_list = list(self._synchronizers)
-            current_index = 0
+            synchronizers: _SynchronizerList[AsyncSynchronizer] = _SynchronizerList(
+                self._synchronizers, self._fdv1_fallback_synchronizer_builder
+            )
+            if fallback_ttl is not None:
+                if synchronizers.has_fdv1_fallback():
+                    log.warning("Falling back to FDv1 protocol, retrying the configured synchronizers in %ds", fallback_ttl)
+                else:
+                    log.warning(
+                        "Initializer requested FDv1 fallback but none configured, retrying the configured synchronizers in %ds",
+                        fallback_ttl,
+                    )
+                    self._data_source_status_provider.update_status(
+                        DataSourceState.INTERRUPTED,
+                        self._data_source_status_provider.status.error,
+                    )
+                synchronizers.fall_back_to_fdv1(fallback_ttl)
+            synchronizers.next()
 
-            # Always ensure ready event is set when we exit
-            while not self._stop_event.is_set() and len(synchronizers_list) > 0:
+            while not self._stop_event.is_set():
+                if synchronizers.current_index < 0:
+                    # Nothing is eligible, so wait for an unpark or the end of the FDv1 fallback.
+                    unpark_time = synchronizers.earliest_unpark_time()
+                    fallback_end_time = synchronizers.fdv1_fallback_end_time()
+                    if unpark_time is not None:
+                        wake_time = unpark_time if fallback_end_time is None else min(unpark_time, fallback_end_time)
+                        delay = wake_time - monotonic_seconds()
+                        log.warning("All synchronizers are backing off; the next attempt is in %ds", delay)
+                    elif fallback_end_time is not None:
+                        delay = fallback_end_time - monotonic_seconds()
+                        log.warning("No synchronizer is available until the FDv1 fallback ends in %ds", delay)
+                    else:
+                        log.warning("No synchronizers are eligible")
+                        break
+                    self._data_source_status_provider.update_status(DataSourceState.INTERRUPTED, None)
+                    if await self._stop_event.wait(max(delay, 0)):
+                        break
+                    if synchronizers.maybe_end_fdv1_fallback():
+                        log.info("Fallback TTL elapsed, restarting FDv2 data sources")
+                    # Select the most-preferred eligible synchronizer.
+                    synchronizers.reset()
+                    synchronizers.next()
+                    continue
+
+                index = synchronizers.current_index
                 try:
                     async with self._lock:
-                        synchronizer: AsyncSynchronizer = synchronizers_list[current_index].build(self._config)
+                        synchronizer: AsyncSynchronizer = synchronizers.current_builder.build(self._config)
                         self._active_synchronizer = synchronizer
                         if isinstance(synchronizer, DiagnosticSource) and self._diagnostic_accumulator is not None:
                             synchronizer.set_diagnostic_accumulator(self._diagnostic_accumulator)
-
-                    log.info("Synchronizer %s (index %d) is starting", synchronizer.name, current_index)
-
-                    directive = await self._consume_synchronizer_results(
-                        synchronizer, set_on_ready, current_index != 0
-                    )
-
-                    # Stop ends the synchronizer. That is not a failure, so the directive is ignored.
-                    if self._stop_event.is_set():
-                        break
-
-                    if directive == ConditionDirective.FDV1:
-                        # Abandon all synchronizers and use only fdv1 fallback
-                        log.warning("Falling back to FDv1 protocol")
-                        if self._fdv1_fallback_synchronizer_builder is not None:
-                            synchronizers_list = [self._fdv1_fallback_synchronizer_builder]
-                            current_index = 0
-                        else:
-                            log.warning("Synchronizer requested FDv1 fallback but none configured")
-                            synchronizers_list = []
-                            self._data_source_status_provider.update_status(
-                                DataSourceState.OFF,
-                                self._data_source_status_provider.status.error
-                            )
-                            break
-                        continue
-                    elif directive == ConditionDirective.REMOVE:
-                        # Permanent failure - remove synchronizer from list
-                        log.warning("Synchronizer %s permanently failed, removing from list", synchronizer.name)
-                        del synchronizers_list[current_index]
-
-                        if len(synchronizers_list) == 0:
-                            log.warning("No more synchronizers available")
-                            self._data_source_status_provider.update_status(
-                                DataSourceState.OFF,
-                                self._data_source_status_provider.status.error
-                            )
-                            break
-
-                        # Adjust index if we're now beyond the end of the list
-                        # If we deleted the last synchronizer, wrap to the beginning
-                        if current_index >= len(synchronizers_list):
-                            current_index = 0
-                        # Note: If we deleted a middle element, current_index now points to
-                        # what was the next element (shifted down), which is correct
-                        continue
-                    # Condition was met - determine next synchronizer based on directive
-                    elif directive == ConditionDirective.RECOVER:
-                        log.info("Recovery condition met, returning to first synchronizer")
-                        current_index = 0
-                    elif directive == ConditionDirective.FALLBACK:
-                        # Fallback to next synchronizer (wraps to 0 at end)
-                        current_index = (current_index + 1) % len(synchronizers_list)
-                        log.info("Fallback condition met, moving to synchronizer at index %d", current_index)
-
                 except Exception as e:
-                    log.error("Failed to build or run synchronizer: %s", e)
+                    self._data_source_status_provider.update_status(
+                        DataSourceState.INTERRUPTED,
+                        DataSourceErrorInfo(DataSourceErrorKind.UNKNOWN, 0, time.time(), str(e)),
+                    )
+                    delay = synchronizers.park_current()
+                    log.error("Failed to build synchronizer at index %d; backing off for %ds: %s", index, delay, e)
+                    if await self._stop_event.wait(synchronizers.failover_delay()):
+                        break
+                    synchronizers.next()
+                    continue
+
+                log.info("Synchronizer %s (index %d) is starting", synchronizer.name, index)
+
+                directive = await self._consume_synchronizer_results(synchronizer, set_on_ready, synchronizers)
+
+                # Stop ends the synchronizer. That is not a failure, so the directive is ignored.
+                if self._stop_event.is_set():
                     break
+
+                if directive == ConditionDirective.FDV1:
+                    # The fallback to FDv1 is in effect, so this selects the FDv1 fallback, if there is one.
+                    synchronizers.next()
+                elif directive == ConditionDirective.PARK:
+                    self._park_current(synchronizers, synchronizer.name)
+                    if await self._stop_event.wait(synchronizers.failover_delay()):
+                        break
+                    synchronizers.next()
+                elif directive == ConditionDirective.RECOVER:
+                    log.info("Recovery condition met, returning to first synchronizer")
+                    synchronizers.reset()
+                    synchronizers.next()
+                elif directive == ConditionDirective.FDV1_FALLBACK_ENDED:
+                    log.info("Fallback TTL elapsed, restarting FDv2 data sources")
+                    synchronizers.reset()
+                    synchronizers.next()
+                elif directive == ConditionDirective.FALLBACK:
+                    synchronizers.next()
+                    log.info("Fallback condition met, moving to synchronizer at index %d", synchronizers.current_index)
 
         except Exception as e:
             log.error("Error in synchronizer loop: %s", e)
@@ -631,7 +641,7 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
         self,
         synchronizer: AsyncSynchronizer,
         set_on_ready: AsyncEvent,
-        check_recovery: bool,
+        synchronizers: _SynchronizerList[AsyncSynchronizer],
     ) -> ConditionDirective:
         """
         Consume results from a synchronizer until a condition is met or it fails.
@@ -642,8 +652,8 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
         state_age = _StateAgeTracker()
         timer = AsyncRepeatingTask.at_interval(
             label="AsyncFDv2-sync-cond-timer",
-            interval=10,
-            initial_delay=10,
+            interval=_CONDITION_CHECK_INTERVAL,
+            initial_delay=_CONDITION_CHECK_INTERVAL,
             callable=lambda: action_queue.put("check")
         )
 
@@ -671,18 +681,23 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                         break
 
                     if update == "check":
+                        if synchronizers.maybe_end_fdv1_fallback():
+                            return ConditionDirective.FDV1_FALLBACK_ENDED
                         # Check condition periodically
                         current_status = self._data_source_status_provider.status
                         seconds_in_state = state_age.seconds_in_state(current_status)
-                        if check_recovery and recovery_condition(current_status, seconds_in_state):
+                        if synchronizers.has_more_preferred_eligible() and recovery_condition(current_status, seconds_in_state):
                             return ConditionDirective.RECOVER
-                        if fallback_condition(current_status, seconds_in_state):
+                        if synchronizers.has_other_eligible() and fallback_condition(current_status, seconds_in_state):
                             return ConditionDirective.FALLBACK
                     continue
 
                 log.info("Synchronizer %s update: %s", synchronizer.name, update.state)
                 if self._stop_event.is_set():
                     return ConditionDirective.FALLBACK
+
+                if update.reset_threshold_met:
+                    synchronizers.reset_current_park_count()
 
                 if update.state == DataSourceState.VALID:
                     self._record_environment_id(update.environment_id)
@@ -695,22 +710,50 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                 if update.state == DataSourceState.VALID and not set_on_ready.is_set():
                     set_on_ready.set()
 
-                # Update status
-                self._data_source_status_provider.update_status(update.state, update.error)
+                # Update status. An OFF from a synchronizer is reported as INTERRUPTED.
+                state = DataSourceState.INTERRUPTED if update.state == DataSourceState.OFF else update.state
+                self._data_source_status_provider.update_status(state, update.error)
+
+                # An OFF counts as an unexpected failure.
+                unexpected = update.unexpected_failure or update.state == DataSourceState.OFF
 
                 # Check if we should fall back to FDv1 immediately. fallback_to_fdv1
                 # may ride along on a Valid update (payload + directive in the same
                 # response), in which case the ChangeSet has already been applied
                 # above before we hand off.
                 if update.fallback_to_fdv1:
-                    return ConditionDirective.FDV1
+                    ttl = fdv1_fallback_ttl(update.fallback_ttl)
+                    if synchronizers.is_current_fdv1_fallback():
+                        # The FDv1 fallback is already running, so the directive only replaces the Fallback TTL.
+                        synchronizers.extend_fdv1_fallback(ttl)
+                        log.debug("FDv1 fallback requested again, retrying the configured synchronizers in %ds", ttl)
+                    else:
+                        if unexpected:
+                            self._park_current(synchronizers, synchronizer.name)
+                        synchronizers.fall_back_to_fdv1(ttl)
+                        if synchronizers.has_fdv1_fallback():
+                            log.warning("Falling back to FDv1 protocol, retrying the configured synchronizers in %ds", ttl)
+                        else:
+                            log.warning(
+                                "Synchronizer requested FDv1 fallback but none configured, retrying the configured synchronizers in %ds",
+                                ttl,
+                            )
+                            self._data_source_status_provider.update_status(
+                                DataSourceState.INTERRUPTED,
+                                self._data_source_status_provider.status.error,
+                            )
+                        return ConditionDirective.FDV1
 
-                # Check for OFF state indicating permanent failure
-                if update.state == DataSourceState.OFF:
-                    return ConditionDirective.REMOVE
+                # An unexpected failure parks the synchronizer.
+                if unexpected:
+                    return ConditionDirective.PARK
         except Exception as e:
             log.error("Error consuming synchronizer results: %s", e)
-            return ConditionDirective.REMOVE
+            self._data_source_status_provider.update_status(
+                DataSourceState.INTERRUPTED,
+                DataSourceErrorInfo(DataSourceErrorKind.UNKNOWN, 0, time.time(), str(e)),
+            )
+            return ConditionDirective.PARK
         finally:
             timer.stop()
             if sync_reader is not None:
@@ -720,10 +763,13 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
             if sync_reader is not None:
                 await join_handle(sync_reader, 0.5)
 
-        # If we reach here, the synchronizer's iterator completed normally (no more updates)
-        # For continuous synchronizers (streaming/polling), this is unexpected and indicates
-        # the synchronizer can't provide more updates, so we should remove it and fall back
-        return ConditionDirective.REMOVE
+        # The synchronizer ended on its own, which is an unexpected failure unless the data system is stopping.
+        if not self._stop_event.is_set():
+            self._data_source_status_provider.update_status(
+                DataSourceState.INTERRUPTED,
+                DataSourceErrorInfo(DataSourceErrorKind.UNKNOWN, 0, time.time(), "Synchronizer shut down unexpectedly"),
+            )
+        return ConditionDirective.PARK
 
     @property
     def environment_id(self) -> Optional[str]:

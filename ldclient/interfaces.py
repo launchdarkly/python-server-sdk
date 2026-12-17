@@ -1837,7 +1837,13 @@ class Basis:
     Indicates that the LaunchDarkly server has directed the SDK to fall
     back to the FDv1 Fallback Synchronizer (via the X-LD-FD-Fallback
     response header). When True, callers must apply ``change_set`` first
-    and then terminally switch to the FDv1 Fallback Synchronizer.
+    and then switch to the FDv1 Fallback Synchronizer until the Fallback
+    TTL elapses.
+    """
+    fallback_ttl: Optional[float] = None
+    """
+    The Fallback TTL of the FDv1 fallback directive, in seconds, or None if
+    the directive carried none.
     """
 
 
@@ -2095,10 +2101,26 @@ class Update:
     Indicates that the LaunchDarkly server has directed the SDK to fall
     back to the FDv1 Fallback Synchronizer (via the X-LD-FD-Fallback
     response header). When True, callers must apply any accompanying
-    ``change_set`` first and then terminally switch to the FDv1 Fallback
-    Synchronizer. The flag may ride along on Valid or Off updates.
+    ``change_set`` first and then switch to the FDv1 Fallback Synchronizer
+    until the Fallback TTL elapses. The flag may ride along on Valid or
+    Interrupted updates.
     """
     environment_id: Optional[str] = None
+    unexpected_failure: bool = False
+    """
+    True if this update reports an unexpected failure, such as an HTTP 401.
+    After such an update, the synchronizer makes no further attempt.
+    """
+    reset_threshold_met: bool = False
+    """
+    True if the synchronizer has just met its retry reset threshold. If no
+    other update is due, send it on a VALID update with no ``change_set``.
+    """
+    fallback_ttl: Optional[float] = None
+    """
+    The Fallback TTL of the FDv1 fallback directive, in seconds, or None if
+    the directive carried none.
+    """
 
 
 class Synchronizer(Protocol):  # pylint: disable=too-few-public-methods

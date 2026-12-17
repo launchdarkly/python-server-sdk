@@ -6,6 +6,7 @@ initializer, along with any required supporting classes and protocols.
 import json
 from abc import abstractmethod
 from collections import namedtuple
+from dataclasses import replace
 from threading import Event
 from typing import Generator, Mapping, Optional, Protocol, Tuple
 from urllib import parse
@@ -26,6 +27,7 @@ from ldclient.impl.datasourcev2.polling_common import (
     polling_result_to_basis
 )
 from ldclient.impl.http import HTTPFactory, _base_headers
+from ldclient.impl.retry import POLLING_RESET_SUCCESSES
 from ldclient.impl.util import (
     UnsuccessfulResponseException,
     _Fail,
@@ -38,6 +40,7 @@ from ldclient.interfaces import (
     BasisResult,
     ChangeSet,
     ChangeSetBuilder,
+    DataSourceState,
     Initializer,
     Selector,
     SelectorStore,
@@ -107,14 +110,20 @@ class PollingDataSource(Initializer, Synchronizer):
         occurs.
         """
         log.info("Starting PollingDataSourceV2 synchronizer")
-        # The flags are not cleared here. Stop can occur before sync starts, and sync then ends at once.
+        # The number of successful polls in a row.
+        successes = 0
+        # A stop that comes before sync starts ends sync at once.
         while self._stop.is_set() is False:
             result = self._fetch(ss)
             if self._stop.is_set():
                 # Stop can occur while the request is in progress. The result is not reported.
                 break
             decision = map_polling_result(result)
-            yield decision.update
+            update = decision.update
+            successes = successes + 1 if update.state == DataSourceState.VALID else 0
+            if successes == POLLING_RESET_SUCCESSES:
+                update = replace(update, reset_threshold_met=True)
+            yield update
 
             if decision.control is PollAction.BREAK:
                 break

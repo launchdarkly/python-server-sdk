@@ -166,13 +166,31 @@ async def test_sync_yields_interrupted_on_recoverable_error():
 
 
 @pytest.mark.asyncio
-async def test_sync_yields_off_on_unrecoverable_error():
+async def test_sync_reports_unexpected_failure_and_stops_on_unexpected_error():
     src = _make_source([_Fail(error="401", exception=UnsuccessfulResponseException(401))], poll_interval=60)
 
+    # Run the synchronizer until it stops.
     updates = [update async for update in src.sync(_ss())]
 
+    # It stops after one update that reports an unexpected failure.
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is True
+
+
+@pytest.mark.asyncio
+async def test_sync_second_successful_poll_in_a_row_meets_reset_threshold():
+    success = _Success(value=(ChangeSetBuilder.no_changes(), {}))
+    failure = _Fail(error="500", exception=UnsuccessfulResponseException(500))
+    src = _make_source([success, failure, success, success, success])
+
+    # Poll five times: a success, a failure, then three successes.
+    gen = src.sync(_ss())
+    updates = [await gen.__anext__() for _ in range(5)]
+    await gen.aclose()
+
+    # Only the second success in a row meets the threshold.
+    assert [u.reset_threshold_met for u in updates] == [False, False, False, True, False]
 
 
 @pytest.mark.asyncio
@@ -210,7 +228,8 @@ async def test_sync_fallback_to_fdv1_on_error():
     updates = [update async for update in src.sync(_ss())]
 
     assert len(updates) == 1
-    assert updates[0].state == DataSourceState.OFF
+    assert updates[0].state == DataSourceState.INTERRUPTED
+    assert updates[0].unexpected_failure is True
     assert updates[0].fallback_to_fdv1 is True
     assert updates[0].environment_id == 'env1'
 
