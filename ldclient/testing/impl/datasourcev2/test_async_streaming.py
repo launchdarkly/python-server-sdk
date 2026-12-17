@@ -24,6 +24,7 @@ from ldclient.impl.datasystem.protocolv2 import (
     Goodbye,
     PutObject
 )
+from ldclient.impl.events.diagnostics import _DiagnosticAccumulator
 from ldclient.impl.retry import STREAMING_RESET_INTERVAL
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
@@ -205,6 +206,8 @@ async def test_goodbye_is_ignored():
 @pytest.mark.asyncio
 async def test_goodbye_with_fallback_ttl_halts_with_directive():
     src = make_streaming_data_source()
+    diagnostic_accumulator = _DiagnosticAccumulator(1)
+    src.set_diagnostic_accumulator(diagnostic_accumulator)
 
     actions = [
         # A goodbye that carries the fallback directive.
@@ -225,6 +228,9 @@ async def test_goodbye_with_fallback_ttl_halts_with_directive():
     assert updates[0].state == DataSourceState.INTERRUPTED
     assert updates[0].fallback_to_fdv1 is True
     assert updates[0].fallback_ttl == 60
+
+    # The goodbye does not count as a successful stream init.
+    assert diagnostic_accumulator.create_event_and_reset(0, 0)['streamInits'] == []
 
 
 @pytest.mark.asyncio

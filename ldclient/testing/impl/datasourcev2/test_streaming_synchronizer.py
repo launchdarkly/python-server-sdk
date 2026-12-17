@@ -25,6 +25,7 @@ from ldclient.impl.datasystem.protocolv2 import (
     Goodbye,
     PutObject
 )
+from ldclient.impl.events.diagnostics import _DiagnosticAccumulator
 from ldclient.impl.retry import STREAMING_RESET_INTERVAL
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
@@ -421,6 +422,8 @@ def test_goodbye_with_fallback_ttl_halts_with_directive(events, ttl, expected_tt
 
     synchronizer = make_streaming_data_source()
     synchronizer._sse_client_builder = builder
+    diagnostic_accumulator = _DiagnosticAccumulator(1)
+    synchronizer.set_diagnostic_accumulator(diagnostic_accumulator)
 
     # Run the synchronizer until the goodbye stops it.
     updates = list(synchronizer.sync(MockSelectorStore(Selector.no_selector())))
@@ -432,6 +435,9 @@ def test_goodbye_with_fallback_ttl_halts_with_directive(events, ttl, expected_tt
     assert updates[0].state == DataSourceState.INTERRUPTED
     assert updates[0].fallback_to_fdv1 is True
     assert updates[0].fallback_ttl == expected_ttl
+
+    # The goodbye does not count as a successful stream init.
+    assert diagnostic_accumulator.create_event_and_reset(0, 0)['streamInits'] == []
 
 
 def test_swallows_heartbeat(events):  # pylint: disable=redefined-outer-name

@@ -223,9 +223,10 @@ class StreamingDataSource(Synchronizer, DiagnosticSource):
             try:
                 update = process_message(action, change_set_builder, envid)
                 if update is not None:
-                    reset_policy.note_healthy()
-                    self._record_stream_init(False)
-                    self._connection_attempt_start_time = None
+                    if update.state == DataSourceState.VALID:
+                        reset_policy.note_healthy()
+                        self._record_stream_init(False)
+                        self._connection_attempt_start_time = None
                     if fallback_requested or update.fallback_to_fdv1:
                         # An update that carries a directive, or completes a payload after one was
                         # latched, ends the stream: yield it once, then halt so the consumer switches to FDv1.
