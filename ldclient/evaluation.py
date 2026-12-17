@@ -175,10 +175,10 @@ class FeatureFlagsState:
     def get_flag_value(self, key: str) -> object:
         """Returns the value of an individual feature flag at the time the state was recorded.
 
-        :param key: the feature flag key
         If the value is a list or a dictionary, it can be the same object that the SDK keeps in its
         flag data. Do not modify this object. A change to it also changes the stored flag value.
 
+        :param key: the feature flag key
         :return: the flag's value; None if the flag returned the default value, or if there was no such flag
         """
         return self.__flag_values.get(key)
