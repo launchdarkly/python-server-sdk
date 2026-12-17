@@ -156,7 +156,7 @@ _SERVER_INTENT = {"event": "server-intent", "data": {"payloads": [{"id": "p", "t
 _PAYLOAD_TRANSFERRED = {"event": "payload-transferred", "data": {"state": "(p:p:1)", "version": 1}}
 
 
-@pytest.mark.parametrize("event_name", ["put-object", "delete-object"])
+@pytest.mark.parametrize("event_name", ["put-object", "delete-object", "goodbye"])
 @pytest.mark.parametrize("data_field", [{}, {"data": None}, {"data": "x"}, {"data": [1]}, {"data": 5}])
 def test_handles_objects_whose_data_is_not_an_object(event_name, data_field):
     data = {"events": [_SERVER_INTENT, {"event": event_name, **data_field}, _PAYLOAD_TRANSFERRED]}

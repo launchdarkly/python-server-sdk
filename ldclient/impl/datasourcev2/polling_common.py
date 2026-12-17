@@ -107,8 +107,11 @@ def polling_payload_to_changeset(data: dict) -> _Result[Union[ChangeSet, Goodbye
                 delete_object.kind, delete_object.key, delete_object.version
             )
         elif event["event"] == EventName.GOODBYE:
+            event_data = event.get("data")
+            if not isinstance(event_data, dict):
+                return _Fail(error="Invalid payload: 'goodbye' data must be an object")
             try:
-                goodbye = Goodbye.from_dict(event["data"])
+                goodbye = Goodbye.from_dict(event_data)
             except ValueError as err:
                 return _Fail(error="Invalid JSON in goodbye", exception=err)
             log.info("Polling response sent goodbye: %s", goodbye.reason)
