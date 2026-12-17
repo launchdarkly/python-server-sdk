@@ -438,6 +438,8 @@ def test_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_delays):
         [Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("built-flag", False).change_set)],
     ])
     fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+    statuses: List[DataSourceStatus] = []
+    fdv2.data_source_status_provider.add_listener(statuses.append)
     flag_seen = Event()
     fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
 
@@ -447,6 +449,10 @@ def test_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_delays):
     # The synchronizer is built again after its park delay and delivers its flag.
     assert flag_seen.wait(2), "The synchronizer was not built again after it failed to build"
     assert builder.build_count == 2
+
+    # The status reported the build error.
+    assert any(status.error is not None and "build failed" in status.error.message for status in statuses)
+
     fdv2.stop()
 
 

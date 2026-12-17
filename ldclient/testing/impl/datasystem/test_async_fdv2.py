@@ -641,6 +641,8 @@ async def test_async_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_de
         [_make_valid_update()],
     ])
     fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+    statuses: List[DataSourceStatus] = []
+    fdv2.data_source_status_provider.add_listener(statuses.append)
     flag_seen = asyncio.Event()
     fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
 
@@ -650,6 +652,10 @@ async def test_async_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_de
     # The synchronizer is built again after its park delay and delivers its flag.
     await asyncio.wait_for(flag_seen.wait(), timeout=2)
     assert builder.build_count == 2
+
+    # The status reported the build error.
+    assert any(status.error is not None and "build failed" in status.error.message for status in statuses)
+
     await fdv2.stop()
 
 

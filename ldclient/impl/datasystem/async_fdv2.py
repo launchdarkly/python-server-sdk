@@ -588,6 +588,10 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
                         if isinstance(synchronizer, DiagnosticSource) and self._diagnostic_accumulator is not None:
                             synchronizer.set_diagnostic_accumulator(self._diagnostic_accumulator)
                 except Exception as e:
+                    self._data_source_status_provider.update_status(
+                        DataSourceState.INTERRUPTED,
+                        DataSourceErrorInfo(DataSourceErrorKind.UNKNOWN, 0, time.time(), str(e)),
+                    )
                     delay = synchronizers.park_current()
                     log.error("Failed to build synchronizer at index %d; backing off for %ds: %s", index, delay, e)
                     if await self._stop_event.wait(synchronizers.failover_delay()):
