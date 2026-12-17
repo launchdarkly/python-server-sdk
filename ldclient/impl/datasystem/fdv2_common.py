@@ -367,10 +367,9 @@ class _SynchronizerList(Generic[T]):
     def _unpark_expired(self) -> None:
         """Clears the park of each synchronizer whose unpark time has passed."""
         now = monotonic_seconds()
-        for index, slot in enumerate(self._slots):
+        for slot in self._slots:
             if slot.unpark_time is not None and now >= slot.unpark_time:
                 slot.unpark_time = None
-                log.info("Synchronizer at index %d is eligible to run again", index)
 
 
 class _FDv2Base:
