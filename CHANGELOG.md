@@ -2,6 +2,31 @@
 
 All notable changes to the LaunchDarkly Python SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [9.22.0](https://github.com/launchdarkly/python-server-sdk/compare/9.21.1...9.22.0) (2026-12-18)
+
+
+### Features
+
+* Keep retrying at startup instead of failing fast when every FDv2 synchronizer fails with an unexpected error ([76eb87a](https://github.com/launchdarkly/python-server-sdk/commit/76eb87a0c5407f03843773849cd3e018300afde9))
+* Park FDv2 synchronizers after unexpected failures instead of removing them ([76eb87a](https://github.com/launchdarkly/python-server-sdk/commit/76eb87a0c5407f03843773849cd3e018300afde9))
+* Read the FDv1 Fallback TTL from the server ([#617](https://github.com/launchdarkly/python-server-sdk/issues/617)) ([d105c00](https://github.com/launchdarkly/python-server-sdk/commit/d105c00287bdc438009738dab36cc63795eba37d))
+
+
+### Bug Fixes
+
+* Honor uppercase HTTP_PROXY, HTTPS_PROXY, and NO_PROXY variables ([#611](https://github.com/launchdarkly/python-server-sdk/issues/611)) ([a50319c](https://github.com/launchdarkly/python-server-sdk/commit/a50319c75f9ebfa7d644d1b412f7ac73bf3ca12d))
+* Keep deleted flags and segments deleted in the persistent store after an FDv2 store outage ([#588](https://github.com/launchdarkly/python-server-sdk/issues/588)) ([c6ca670](https://github.com/launchdarkly/python-server-sdk/commit/c6ca6705ed30582455a40d9524ee10308a162c7f))
+* Keep migration op events out of context deduplication ([#613](https://github.com/launchdarkly/python-server-sdk/issues/613)) ([de8df48](https://github.com/launchdarkly/python-server-sdk/commit/de8df48c2f23bae3c13f0c3481581d2978711601))
+* Pass the environment ID to hooks on the async client ([#598](https://github.com/launchdarkly/python-server-sdk/issues/598)) ([c19b32f](https://github.com/launchdarkly/python-server-sdk/commit/c19b32f00b5239e4a9f6bb255c52a9a5d36d371d))
+* Prevent close from failing or hanging when called from a listener ([#581](https://github.com/launchdarkly/python-server-sdk/issues/581)) ([da24298](https://github.com/launchdarkly/python-server-sdk/commit/da2429842a2fce0921aa2cba77607d3eefab14e0))
+* Prevent polling from keeping a stale ETag after a response without one ([#602](https://github.com/launchdarkly/python-server-sdk/issues/602)) ([6f92816](https://github.com/launchdarkly/python-server-sdk/commit/6f9281678064e5c6464ec07a75ed3e43e1a828aa))
+* Serve the first non-zero-weight variation when a context lacks the rollout's context kind ([#609](https://github.com/launchdarkly/python-server-sdk/issues/609)) ([eb5e967](https://github.com/launchdarkly/python-server-sdk/commit/eb5e967e60b9ac6e4a05e12fa2d2f6f3de1909cc))
+
+
+### Documentation
+
+* Warn against modifying objects the SDK shares with the application ([#619](https://github.com/launchdarkly/python-server-sdk/issues/619)) ([e2df116](https://github.com/launchdarkly/python-server-sdk/commit/e2df116f31cb3c4e999d2fb41797efc4cf01e0cd))
+
 ## [9.21.1](https://github.com/launchdarkly/python-server-sdk/compare/9.21.0...9.21.1) (2026-11-30)
 
 
