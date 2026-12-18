@@ -175,6 +175,9 @@ class FeatureFlagsState:
     def get_flag_value(self, key: str) -> object:
         """Returns the value of an individual feature flag at the time the state was recorded.
 
+        If the value is a list or a dictionary, it can be the same object that the SDK keeps in its
+        flag data. Do not modify this object. A change to it also changes the stored flag value.
+
         :param key: the feature flag key
         :return: the flag's value; None if the flag returned the default value, or if there was no such flag
         """
@@ -196,6 +199,10 @@ class FeatureFlagsState:
 
         Do not use this method if you are passing data to the front end to "bootstrap" the JavaScript client.
         Instead, use :func:`to_json_dict()`.
+
+        This method returns the dictionary that this object keeps, not a copy. Do not modify it.
+        List and dictionary values in it can be the same objects that the SDK keeps in its flag
+        data. A change to one of them also changes the stored flag value.
         """
         return self.__flag_values
 
@@ -203,6 +210,10 @@ class FeatureFlagsState:
         """Returns a dictionary suitable for passing as JSON, in the format used by the LaunchDarkly
         JavaScript SDK. Use this method if you are passing data to the front end in order to
         "bootstrap" the JavaScript client.
+
+        The result is a new dictionary, but the values in it are not copies. List and dictionary
+        flag values can be the same objects that the SDK keeps in its flag data, and
+        ``$flagsState`` is the metadata that this object keeps. Do not modify these objects.
         """
         ret = self.__flag_values.copy()
         ret['$flagsState'] = self.__flag_metadata

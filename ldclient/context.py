@@ -185,6 +185,10 @@ class Context:
         Creates a Context from properties in a dictionary, corresponding to the JSON
         representation of a context.
 
+        The context keeps references to list and dictionary values in ``props``. It does not copy
+        them. Do not modify those values after you call this method. A change to one of them also
+        changes the context, and analytics events use the changed context.
+
         :param props: the context properties
         :return: a context
         """
@@ -423,6 +427,10 @@ class Context:
         Context has a ``__getitem__`` magic method equivalent to ``get``, so ``context['attr']``
         behaves the same as ``context.get('attr')``.
 
+        If the value is a list or a dictionary, this method returns the object that the context
+        keeps. Do not modify this object. A change to it also changes the context, and analytics
+        events use the changed context. If you must change the value, make a copy first.
+
         :param attribute: the desired attribute name
         :return: the attribute value, or None if there is no such attribute
 
@@ -553,6 +561,10 @@ class Context:
 
         Use this method if you are passing context data to the front end for use with the
         LaunchDarkly JavaScript SDK.
+
+        List and dictionary attribute values in the result are the same objects that the context
+        keeps. Do not modify them. A change to one of them also changes the context, and analytics
+        events use the changed context.
 
         :return: a dictionary corresponding to the JSON representation
         """
@@ -851,6 +863,10 @@ class ContextBuilder:
 
         Values that are JSON arrays or objects have special behavior when referenced in
         flag/segment rules.
+
+        If the value is a list or a dictionary, the context keeps a reference to it. It does not
+        copy it. Do not modify the value after you call this method. A change to it also changes
+        the context, and analytics events use the changed context.
 
         A value of None is equivalent to removing any current non-default value of the
         attribute. Null/None is not a valid attribute value in the LaunchDarkly model; any
