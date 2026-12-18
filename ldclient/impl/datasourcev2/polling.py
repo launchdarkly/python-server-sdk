@@ -14,6 +14,7 @@ from urllib import parse
 import urllib3
 
 from ldclient.config import (
+    DEFAULT_POLL_INTERVAL,
     DataSourceBuilder,
     DataSourceBuilderConfig,
     HTTPConfig
@@ -273,7 +274,12 @@ class PollingDataSourceBuilder(DataSourceBuilder):
         return self
 
     def poll_interval(self, poll_interval: float) -> 'PollingDataSourceBuilder':
-        """Sets the polling interval for the PollingDataSource."""
+        """
+        Sets the interval, in seconds, between polls.
+
+        The default and minimum is 30 seconds. A lower value is raised to 30
+        seconds when the data source is built.
+        """
         self.__poll_interval = poll_interval
         return self
 
@@ -300,7 +306,7 @@ class PollingDataSourceBuilder(DataSourceBuilder):
         )
 
         return PollingDataSource(
-            poll_interval=self.__poll_interval or config.poll_interval,
+            poll_interval=max(self.__poll_interval or config.poll_interval, DEFAULT_POLL_INTERVAL),
             requester=requester
         )
 
@@ -321,7 +327,12 @@ class FallbackToFDv1PollingDataSourceBuilder(DataSourceBuilder):
         return self
 
     def poll_interval(self, poll_interval: float) -> 'FallbackToFDv1PollingDataSourceBuilder':
-        """Sets the polling interval for the data source."""
+        """
+        Sets the interval, in seconds, between polls.
+
+        The default and minimum is 30 seconds. A lower value is raised to 30
+        seconds when the data source is built.
+        """
         self.__poll_interval = poll_interval
         return self
 
