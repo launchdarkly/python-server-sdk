@@ -949,3 +949,48 @@ async def test_close_waits_for_a_write_in_progress():
     store.release.set()
     await asyncio.wait_for(asyncio.gather(writer, closer), timeout=2)
     assert store.calls == ["upsert", "close"]
+
+
+class _CountingBuilder(DataSourceBuilder):  # pylint: disable=too-few-public-methods
+    """Counts the synchronizers it is asked to build. The tests expect it never to build one."""
+
+    def __init__(self):
+        self.build_count = 0
+
+    def build(self, _config):
+        self.build_count += 1
+        raise AssertionError("the FDv1 fallback synchronizer was built")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result",
+    [
+        _Success(value=Basis(change_set=_make_valid_basis().change_set, persist=False, environment_id=None, fallback_to_fdv1=True)),
+        _Fail(error="boom", exception=None, headers={_LD_FD_FALLBACK_HEADER: 'true'}),
+    ],
+    ids=["payload", "error"],
+)
+async def test_async_fdv2_initializer_fallback_without_synchronizers_does_not_engage_fdv1(result):
+    # The FDv1 fallback stands in for the configured FDv2 synchronizers, so with none
+    # configured the directive must not start it.
+    fdv1 = _CountingBuilder()
+    data_system_config = DataSystemConfig(
+        initializers=[MockAsyncInitializerBuilder(RecordingAsyncInitializer("fallback-initializer", result))],  # type: ignore[arg-type]
+        synchronizers=None,
+        fdv1_fallback_synchronizer=fdv1,
+    )
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), data_system_config)
+
+    ready_event = asyncio.Event()
+    fdv2.start(ready_event)
+    await asyncio.wait_for(ready_event.wait(), timeout=2)
+
+    # The main task ends without spawning a synchronizer task.
+    async def background_tasks_finish():
+        while fdv2._runner._tasks:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(background_tasks_finish(), timeout=2)
+    assert fdv1.build_count == 0
+    await fdv2.stop()
