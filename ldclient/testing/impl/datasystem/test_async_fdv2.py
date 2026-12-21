@@ -909,24 +909,6 @@ async def test_async_fdv2_recovers_to_the_primary(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_async_fdv2_with_no_synchronizers_ends_after_the_fallback_ttl(short_fallback_ttl):
-    init = MockAsyncInitializer(_Fail(error="boom", exception=None, headers={_LD_FD_FALLBACK_HEADER: 'true'}))
-    # No synchronizer and no FDv1 fallback is configured.
-    data_system_config = DataSystemConfig(initializers=[MockAsyncInitializerBuilder(init)], synchronizers=None)
-    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), data_system_config)
-    set_on_ready = asyncio.Event()
-
-    # Start the data system with an initializer that requests a fallback to FDv1.
-    started = time.monotonic()
-    fdv2.start(set_on_ready)
-
-    # The synchronizer loop ends once the Fallback TTL elapses with nothing to run, and signals readiness as it ends.
-    await asyncio.wait_for(set_on_ready.wait(), timeout=2)
-    assert time.monotonic() - started >= 0.2
-    await fdv2.stop()
-
-
-@pytest.mark.asyncio
 async def test_async_fdv2_interrupted_without_header_falls_back_to_secondary():
     """An INTERRUPTED update without the fallback header moves to the next
     synchronizer, not to FDv1."""
@@ -1218,3 +1200,37 @@ def test_does_not_warn_when_payload_filter_key_is_not_configured(caplog):
     AsyncFDv2(AsyncConfig(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=None))
 
     assert not any("Payload filtering" in record.message for record in caplog.records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result",
+    [
+        _Success(value=Basis(change_set=_make_valid_basis().change_set, persist=False, environment_id=None, fallback_to_fdv1=True)),
+        _Fail(error="boom", exception=None, headers={_LD_FD_FALLBACK_HEADER: 'true'}),
+    ],
+    ids=["payload", "error"],
+)
+async def test_async_fdv2_initializer_fallback_without_synchronizers_does_not_engage_fdv1(result):
+    # The FDv1 fallback stands in for the configured FDv2 synchronizers, so with none
+    # configured the directive must not start it.
+    fdv1 = _ScriptedAsyncBuilder([[_make_valid_update()]])
+    data_system_config = DataSystemConfig(
+        initializers=[MockAsyncInitializerBuilder(RecordingAsyncInitializer("fallback-initializer", result))],  # type: ignore[arg-type]
+        synchronizers=None,
+        fdv1_fallback_synchronizer=fdv1,
+    )
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), data_system_config)
+
+    ready_event = asyncio.Event()
+    fdv2.start(ready_event)
+    await asyncio.wait_for(ready_event.wait(), timeout=2)
+
+    # The main task ends without spawning a synchronizer task.
+    async def background_tasks_finish():
+        while fdv2._runner._tasks:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(background_tasks_finish(), timeout=2)
+    assert fdv1.build_count == 0
+    await fdv2.stop()

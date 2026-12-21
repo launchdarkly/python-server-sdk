@@ -516,8 +516,11 @@ class FDv2(_FDv2Base, DataSystem):
 
     def _run_synchronizers(self, set_on_ready: Event, fallback_ttl: Optional[float]):
         """Run synchronizers to keep data up-to-date."""
-        # If no synchronizers configured and no fallback in effect, just set ready and return
-        if len(self._synchronizers) == 0 and fallback_ttl is None:
+        # The FDv1 fallback only stands in for configured FDv2 synchronizers. With none
+        # configured, an initializer's FDv1 Fallback Directive does not start it.
+        if len(self._synchronizers) == 0:
+            if fallback_ttl is not None:
+                log.warning("Initializer requested FDv1 fallback, but no FDv2 synchronizer is configured; not falling back")
             set_on_ready.set()
             return
 

@@ -1133,26 +1133,6 @@ def test_fdv2_recovers_to_the_primary(monkeypatch):
     fdv2.stop()
 
 
-def test_fdv2_with_no_synchronizers_ends_after_the_fallback_ttl(short_fallback_ttl):
-    init = _StaticInitializer(
-        "fallback-initializer",
-        _Fail(error="boom", exception=None, headers={_LD_FD_FALLBACK_HEADER: 'true'}),
-    )
-    # No synchronizer and no FDv1 fallback is configured.
-    data_system_config = DataSystemConfig(initializers=[_InitializerBuilder(init)], synchronizers=None)
-    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
-    set_on_ready = Event()
-
-    # Start the data system with an initializer that requests a fallback to FDv1.
-    started = time.monotonic()
-    fdv2.start(set_on_ready)
-
-    # The synchronizer loop ends once the Fallback TTL elapses with nothing to run, and signals readiness as it ends.
-    assert set_on_ready.wait(2), "The synchronizer loop did not end"
-    assert time.monotonic() - started >= 0.2
-    fdv2.stop()
-
-
 def test_fdv2_synchronizer_fallback_on_success_with_payload():
     """
     When a synchronizer emits a Valid update carrying both a ChangeSet and the
@@ -1384,3 +1364,35 @@ def test_stop_accepts_an_initializer_in_progress_without_a_stop_method(caplog):
     release.join()
 
     assert not any(record.levelno >= logging.ERROR for record in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        _Success(value=_basis_with_one_flag("init-flag", fallback_to_fdv1=True)),
+        _Fail(error="boom", exception=None, headers={_LD_FD_FALLBACK_HEADER: 'true'}),
+    ],
+    ids=["payload", "error"],
+)
+def test_fdv2_initializer_fallback_without_synchronizers_does_not_engage_fdv1(result):
+    # The FDv1 fallback stands in for the configured FDv2 synchronizers, so with none
+    # configured the directive must not start it.
+    fdv1 = _ScriptedBuilder([[Update(state=DataSourceState.VALID)]])
+    data_system_config = DataSystemConfig(
+        initializers=[_InitializerBuilder(_StaticInitializer("fallback-initializer", result))],
+        synchronizers=None,
+        fdv1_fallback_synchronizer=fdv1,
+    )
+    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
+
+    set_on_ready = Event()
+    fdv2.start(set_on_ready)
+    assert set_on_ready.wait(1), "Data system did not become ready in time"
+
+    # The main loop ends without starting a synchronizer thread.
+    main_thread = fdv2._threads[0]
+    main_thread.join(1)
+    assert not main_thread.is_alive()
+    assert len(fdv2._threads) == 1
+    assert fdv1.build_count == 0
+    fdv2.stop()
