@@ -72,6 +72,7 @@ def status():
             'event-gzip',
             'optional-event-gzip',
             'diagnostic-events',
+            'event-delivery-cooldown',
             'event-sampling',
             'polling-gzip',
             'inline-context-all',
