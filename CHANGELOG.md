@@ -2,6 +2,18 @@
 
 All notable changes to the LaunchDarkly Python SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [9.23.0](https://github.com/launchdarkly/python-server-sdk/compare/9.22.0...9.23.0) (2026-12-21)
+
+
+### Features
+
+* Back off event delivery after unexpected failures instead of disabling it ([#608](https://github.com/launchdarkly/python-server-sdk/issues/608)) ([d4b5b19](https://github.com/launchdarkly/python-server-sdk/commit/d4b5b19816be22de6724eac50d86a445c92d4d5a))
+
+
+### Bug Fixes
+
+* Clamp a below-minimum FDv2 poll interval to 30 seconds ([#620](https://github.com/launchdarkly/python-server-sdk/issues/620)) ([a7cf128](https://github.com/launchdarkly/python-server-sdk/commit/a7cf128ab44427dec36c59e47e8bb4017da5e6a3))
+
 ## [9.22.0](https://github.com/launchdarkly/python-server-sdk/compare/9.21.1...9.22.0) (2026-12-18)
 
 
