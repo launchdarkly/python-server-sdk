@@ -93,6 +93,7 @@ class EventDispatcher(EventDispatcherBase):
         self._cooldown = DeliveryCooldownTracker() if cooldown is None else cooldown
         self._outbox = EventBuffer(config.events_max_pending)
         self._context_keys = SimpleLRUCache(config.context_keys_capacity)
+        self._context_keys_clear_pending = Event()
         self._formatter = EventOutputFormatter(config)
         self._last_known_past_time = 0
         self._deduplicated_contexts = 0
@@ -116,6 +117,7 @@ class EventDispatcher(EventDispatcherBase):
         while True:
             try:
                 message = self._inbox.get(block=True)
+                self._clear_context_keys_if_pending()
                 if message.type == 'event':
                     self._process_event(message.param)
                 elif message.type == 'flush':

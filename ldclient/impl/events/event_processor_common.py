@@ -7,6 +7,7 @@ and async (async_event_processor.py) implementations.
 
 import math
 import queue
+import threading
 from calendar import timegm
 from collections import namedtuple
 from email.utils import parsedate
@@ -253,9 +254,11 @@ class EventDispatcherBase:
     ``_cooldown`` (a :class:`DeliveryCooldownTracker`), ``_inbox_put`` (posts a
     message to the main loop's inbox without blocking, raising ``queue.Full``
     if it is full), ``_outbox`` (an :class:`EventBuffer`),
-    ``_sampler``, ``_context_keys``, ``_last_known_past_time``,
+    ``_sampler``, ``_context_keys``, ``_context_keys_clear_pending`` (a
+    :class:`threading.Event`), ``_last_known_past_time``,
     ``_omit_anonymous_contexts``, ``_deduplicated_contexts``, and
-    ``_diagnostic_accumulator``.
+    ``_diagnostic_accumulator``. The main loop calls
+    :meth:`_clear_context_keys_if_pending` before it handles each message.
     """
 
     _cooldown: DeliveryCooldownTracker
@@ -263,6 +266,8 @@ class EventDispatcherBase:
     _outbox: EventBuffer
     _sampler: Sampler
     _context_keys: SimpleLRUCache
+    # Set when a request to forget the context keys could not be posted because the inbox was full.
+    _context_keys_clear_pending: threading.Event
     _last_known_past_time: int
     _omit_anonymous_contexts: bool
     _deduplicated_contexts: int
@@ -371,6 +376,11 @@ class EventDispatcherBase:
         """
         Records the outcome of an analytics event delivery: ``r`` is the final response, or ``None``
         if the payload was not delivered.
+
+        Only an outcome that opens a cooldown window makes the processor forget the context keys.
+        When a payload is otherwise not delivered (a lost delivery, a 413, or an unexpected failure
+        whose window token is stale), the index and identify events it carried are lost and their
+        contexts stay known until the periodic context-key flush.
         """
         if r is None:
             # The batch was not delivered, and the delivery schedule must know that: this counts as
@@ -407,7 +417,16 @@ class EventDispatcherBase:
         try:
             self._inbox_put(EventProcessorMessage('flush_contexts', None))
         except queue.Full:
-            log.debug("Event processor inbox is full; context keys will be forgotten at the next scheduled flush instead")
+            self._context_keys_clear_pending.set()
+            log.debug("Event processor inbox is full; context keys will be forgotten before the next message is handled instead")
+
+    def _clear_context_keys_if_pending(self):
+        """
+        Forgets every context key if a request to do so could not be posted to the inbox.
+        """
+        if self._context_keys_clear_pending.is_set():
+            self._context_keys_clear_pending.clear()
+            self._context_keys.clear()
 
 
 def is_unexpected_event_post_failure(status: int) -> bool:

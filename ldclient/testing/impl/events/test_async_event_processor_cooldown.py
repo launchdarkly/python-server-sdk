@@ -142,7 +142,7 @@ def kinds(payload):
     return [e['kind'] for e in payload]
 
 
-@pytest.mark.parametrize('status', [401, 403])
+@pytest.mark.parametrize('status', [401, 403, 404])
 async def test_unexpected_error_enters_cooldown_and_delivery_resumes_after_window(processor, status, caplog):
     await processor.open_window(status)
 
@@ -183,6 +183,45 @@ async def test_recoverable_failure_does_not_enter_cooldown(processor):
     processor.http.set_response_status(202)
     await processor.send_and_flush(EventInputIdentify(timestamp, other_context))
     assert len(processor.payloads()) == 1
+
+
+async def test_unexpected_error_on_the_retry_opens_a_window(processor):
+    # The first attempt fails recoverably and the retry is refused with an unexpected error.
+    released = asyncio.Event()
+    released.set()
+    processor.http.held_responses = [(released, 503), (released, 401)]
+    await processor.send_and_flush(EventInputIdentify(timestamp, context))
+    assert len(processor.http.recorded_requests) == 2
+    assert processor.tracker.remaining() == COOLDOWN_INITIAL_WINDOW_SECONDS
+
+
+async def test_two_consecutive_successes_after_a_window_reset_the_ladder(processor):
+    await processor.open_window()
+    processor.pass_window()
+    await processor.send_and_flush(EventInputCustom(timestamp, context, 'probe'))
+    await processor.send_and_flush(EventInputCustom(timestamp, context, 'second-success'))
+
+    # The ladder has reset, so the next unexpected failure opens the initial window again.
+    processor.http.set_response_status(401)
+    await processor.send_and_flush(EventInputCustom(timestamp, context, 'failure'))
+    assert processor.tracker.remaining() == COOLDOWN_INITIAL_WINDOW_SECONDS
+
+
+async def test_evaluations_during_a_window_are_counted_in_the_probes_summary(processor):
+    await processor.open_window()
+
+    # Evaluations recorded during the window, with no flush before it ends, still update the
+    # summary counters.
+    processor.ep.send_event(evaluation(context))
+    processor.ep.send_event(evaluation(context))
+    await processor.ep._wait_until_inactive()
+    processor.pass_window()
+    await processor.flush()
+
+    payloads = processor.payloads()
+    assert len(payloads) == 1
+    summary = [e for e in payloads[0] if e['kind'] == 'summary'][0]
+    assert sum(c['count'] for c in summary['features'][flag.key]['counters']) == 2
 
 
 async def test_probe_failure_opens_longer_window(processor):
@@ -503,14 +542,26 @@ async def test_failure_of_a_concurrent_delivery_after_the_probe_succeeds_opens_n
     assert processor.tracker.remaining() == 2 * COOLDOWN_INITIAL_WINDOW_SECONDS
 
 
-async def test_full_inbox_when_a_window_opens_is_logged(processor, caplog):
+async def test_context_keys_are_forgotten_when_the_inbox_is_too_full_to_request_it(processor, caplog):
     def full_inbox(message):
         raise queue.Full()
 
+    # The request to forget the context keys cannot be posted, as when the inbox is full.
     processor.dispatcher._inbox_put = full_inbox
+
+    # The refused batch carries the context's only introduction.
+    processor.http.set_response_status(401)
     with caplog.at_level(logging.DEBUG):
-        await processor.open_window()
-    assert "context keys will be forgotten at the next scheduled flush instead" in caplog.text
+        await processor.send_and_flush(evaluation(context))
+    assert processor.tracker.in_cooldown()
+    assert "context keys will be forgotten before the next message is handled instead" in caplog.text
+
+    # After the window, the context is introduced again.
+    processor.http.reset()
+    processor.http.set_response_status(202)
+    processor.pass_window()
+    await processor.send_and_flush(evaluation(context))
+    assert kinds(processor.payloads()[0]) == ['index', 'summary']
 
 
 async def test_exception_while_handling_a_delivery_result_is_logged_and_delivery_continues(processor, caplog):
