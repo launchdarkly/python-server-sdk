@@ -1,1 +1,1 @@
-VERSION = "9.22.0"  # x-release-please-version
+VERSION = "9.23.0"  # x-release-please-version
