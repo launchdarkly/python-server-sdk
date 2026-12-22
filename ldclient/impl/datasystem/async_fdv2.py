@@ -637,7 +637,10 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
             set_on_ready.set()
             async with self._lock:
                 if self._active_synchronizer is not None:
-                    await self._active_synchronizer.stop()
+                    try:
+                        await self._active_synchronizer.stop()
+                    except Exception as e:
+                        log.error("Error stopping active data source: %s", e)
                 self._active_synchronizer = None
 
     async def _consume_synchronizer_results(
@@ -762,7 +765,11 @@ class AsyncFDv2(_FDv2Base, AsyncDataSystem):
             if sync_reader is not None:
                 sync_reader.cancel()
 
-            await synchronizer.stop()
+            # A failing stop must not end the synchronizer loop, so it is only logged.
+            try:
+                await synchronizer.stop()
+            except Exception as e:
+                log.error("Error stopping synchronizer %s: %s", synchronizer.name, e)
             if sync_reader is not None:
                 await join_handle(sync_reader, 0.5)
 
