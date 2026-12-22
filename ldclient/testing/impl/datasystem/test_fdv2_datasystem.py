@@ -4,8 +4,9 @@ import logging
 import os
 import tempfile
 import time
+from contextlib import contextmanager
 from itertools import chain, repeat
-from threading import Event, Timer
+from threading import Event, Thread, Timer, current_thread
 from typing import List, Union
 
 import pytest
@@ -21,8 +22,11 @@ from ldclient.datasystem import file_ds_builder
 from ldclient.feature_store import InMemoryFeatureStore
 from ldclient.impl.datasourcev2.polling import PollingDataSource
 from ldclient.impl.datasourcev2.polling_common import PollingResponse
-from ldclient.impl.datasystem import DataAvailability, fdv2_common
+from ldclient.impl.datasystem import DataAvailability
+from ldclient.impl.datasystem import fdv2 as fdv2_module
+from ldclient.impl.datasystem import fdv2_common
 from ldclient.impl.datasystem.fdv2 import FDv2
+from ldclient.impl.rwlock import ReadWriteLock
 from ldclient.impl.util import (
     _LD_ENVID_HEADER,
     _LD_FD_FALLBACK_HEADER,
@@ -1364,6 +1368,108 @@ def test_stop_accepts_an_initializer_in_progress_without_a_stop_method(caplog):
     release.join()
 
     assert not any(record.levelno >= logging.ERROR for record in caplog.records)
+
+
+class _StopBeforeNextBuildLock(ReadWriteLock):
+    """
+    Once armed, the next time the synchronizer loop takes this lock, the lock runs stop on another
+    thread and holds the loop back until stop has released the lock. That places stop between the
+    loop's check of the stop event and the lock under which it builds the next synchronizer.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.fdv2 = None
+        self.armed = Event()
+        self.stop_released = Event()
+        self.stop_thread = None
+
+    @contextmanager
+    def write(self):
+        if current_thread().name == "FDv2-synchronizers" and self.armed.is_set() and self.stop_thread is None:
+            self.stop_thread = Thread(target=self.fdv2.stop, name="test-stop", daemon=True)
+            self.stop_thread.start()
+            assert self.stop_released.wait(5), "Stop did not release the lock"
+        try:
+            with super().write():
+                yield self
+        finally:
+            if current_thread() is self.stop_thread:
+                self.stop_released.set()
+
+
+class _FailingSynchronizer(_ScriptedSynchronizer):
+    """Reports a failure, then calls on_stop when the data system stops it."""
+
+    def __init__(self, on_stop):
+        super().__init__([Update(state=DataSourceState.VALID), Update(state=DataSourceState.OFF)])
+        self._on_stop = on_stop
+
+    def stop(self):
+        self._on_stop()
+        super().stop()
+
+
+def test_stop_between_loop_check_and_build_does_not_leak_a_synchronizer(short_park_delays):
+    lock = _StopBeforeNextBuildLock()
+    # The primary fails, so the loop moves on to build the secondary.
+    primary = _FailingSynchronizer(on_stop=lock.armed.set)
+    secondary = _ScriptedBuilder([[]])
+    fdv2 = FDv2(
+        Config(sdk_key="dummy"),
+        DataSystemConfig(initializers=None, synchronizers=[MockDataSourceBuilder(primary), secondary]),
+    )
+    fdv2._lock = lock
+    lock.fdv2 = fdv2
+
+    fdv2.start(Event())
+    assert lock.armed.wait(5), "The primary synchronizer did not fail"
+    assert lock.stop_released.wait(5), "Stop did not run before the secondary was built"
+
+    lock.stop_thread.join(2)
+    assert not lock.stop_thread.is_alive(), "Stop waited for a synchronizer thread that did not exit"
+    assert secondary.build_count == 0
+    for thread in fdv2._threads:
+        assert not thread.is_alive(), "Thread %s did not exit" % thread.name
+
+
+class _UnstoppableSynchronizer(Synchronizer):
+    """A synchronizer whose stop does not end its sync, which waits until the test releases it."""
+
+    def __init__(self):
+        self.release = Event()
+
+    @property
+    def name(self) -> str:
+        return "unstoppable"
+
+    def sync(self, _: SelectorStore):
+        yield Update(state=DataSourceState.VALID)
+        self.release.wait(5)
+
+    def stop(self):
+        pass
+
+
+def test_stop_ends_the_synchronizer_loop_on_the_next_check(monkeypatch):
+    monkeypatch.setattr(fdv2_module, "_CONDITION_CHECK_INTERVAL", 0.05)
+    synchronizer = _UnstoppableSynchronizer()
+    fdv2 = FDv2(
+        Config(sdk_key="dummy"),
+        DataSystemConfig(initializers=None, synchronizers=[MockDataSourceBuilder(synchronizer)]),
+    )
+    set_on_ready = Event()
+    fdv2.start(set_on_ready)
+    assert set_on_ready.wait(1), "Data system did not become ready in time"
+
+    try:
+        started = time.monotonic()
+        fdv2.stop()
+        assert time.monotonic() - started < 2, "Stop waited out the thread join timeout"
+        for thread in fdv2._threads:
+            assert not thread.is_alive(), "Thread %s did not exit" % thread.name
+    finally:
+        synchronizer.release.set()
 
 
 @pytest.mark.parametrize(

@@ -571,7 +571,11 @@ class FDv2(_FDv2Base, DataSystem):
 
                     index = synchronizers.current_index
                     try:
+                        # Stop sets the stop event before it takes the lock. So stop either sees this
+                        # synchronizer and stops it, or this check sees the stop event.
                         with self._lock.write():
+                            if self._stop_event.is_set():
+                                break
                             synchronizer: Synchronizer = synchronizers.current_builder.build(self._config)
                             self._active_synchronizer = synchronizer
                             if isinstance(synchronizer, DiagnosticSource) and self._diagnostic_accumulator is not None:
@@ -675,6 +679,10 @@ class FDv2(_FDv2Base, DataSystem):
 
             while True:
                 update = action_queue.get(True)
+                # Honor a stop request on every item, the check tick included, so a synchronizer
+                # that stop does not end cannot hold this thread.
+                if self._stop_event.is_set():
+                    return ConditionDirective.FALLBACK
                 if isinstance(update, str):
                     if update == "quit":
                         break
@@ -692,8 +700,6 @@ class FDv2(_FDv2Base, DataSystem):
                     continue
 
                 log.info("Synchronizer %s update: %s", synchronizer.name, update.state)
-                if self._stop_event.is_set():
-                    return ConditionDirective.FALLBACK
 
                 if update.reset_threshold_met:
                     synchronizers.reset_current_park_count()
