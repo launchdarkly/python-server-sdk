@@ -22,9 +22,7 @@ from ldclient.datasystem import file_ds_builder
 from ldclient.feature_store import InMemoryFeatureStore
 from ldclient.impl.datasourcev2.polling import PollingDataSource
 from ldclient.impl.datasourcev2.polling_common import PollingResponse
-from ldclient.impl.datasystem import DataAvailability
-from ldclient.impl.datasystem import fdv2 as fdv2_module
-from ldclient.impl.datasystem import fdv2_common
+from ldclient.impl.datasystem import DataAvailability, fdv2_common
 from ldclient.impl.datasystem.fdv2 import FDv2
 from ldclient.impl.rwlock import ReadWriteLock
 from ldclient.impl.util import (
@@ -1451,8 +1449,7 @@ class _UnstoppableSynchronizer(Synchronizer):
         pass
 
 
-def test_stop_ends_the_synchronizer_loop_on_the_next_check(monkeypatch):
-    monkeypatch.setattr(fdv2_module, "_CONDITION_CHECK_INTERVAL", 0.05)
+def test_stop_wakes_a_synchronizer_loop_that_stop_does_not_end():
     synchronizer = _UnstoppableSynchronizer()
     fdv2 = FDv2(
         Config(sdk_key="dummy"),

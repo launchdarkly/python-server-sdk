@@ -272,6 +272,7 @@ class FDv2(_FDv2Base, DataSystem):
         self._lock = ReadWriteLock()
         self._active_synchronizer: Optional[Synchronizer] = None
         self._active_initializer: Optional[Initializer] = None
+        self._active_action_queue: Optional[Queue] = None
         self._threads: List[Thread] = []
         self._environment_id: Optional[str] = None
 
@@ -385,6 +386,9 @@ class FDv2(_FDv2Base, DataSystem):
                     self._active_synchronizer.stop()
                 except Exception as e:
                     log.error("Error stopping active data source: %s", e)
+            # Wakes the consumer, which waits on this queue, so it sees the stop event now.
+            if self._active_action_queue is not None:
+                self._active_action_queue.put("stop")
 
         # Wait for all threads to complete. A listener can call stop on one of these threads,
         # and a thread cannot join itself. That thread sees the stop event and exits on its own.
@@ -673,14 +677,21 @@ class FDv2(_FDv2Base, DataSystem):
             daemon=True
         )
 
+        # Stop sets the stop event before it takes the lock. So stop either sees this queue
+        # and wakes the consumer, or this check sees the stop event.
+        with self._lock.write():
+            if self._stop_event.is_set():
+                return ConditionDirective.FALLBACK
+            self._active_action_queue = action_queue
+
         try:
             timer.start()
             sync_reader.start()
 
             while True:
                 update = action_queue.get(True)
-                # Honor a stop request on every item, the check tick included, so a synchronizer
-                # that stop does not end cannot hold this thread.
+                # Honor a stop request on every item, so a synchronizer that stop does not end
+                # cannot hold this thread. Stop puts an item on the queue to wake it.
                 if self._stop_event.is_set():
                     return ConditionDirective.FALLBACK
                 if isinstance(update, str):
@@ -765,6 +776,8 @@ class FDv2(_FDv2Base, DataSystem):
             )
             return ConditionDirective.PARK
         finally:
+            with self._lock.write():
+                self._active_action_queue = None
             synchronizer.stop()
             timer.stop()
 
