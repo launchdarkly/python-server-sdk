@@ -216,6 +216,39 @@ def test_migration_op_event_is_disabled_with_sampling_ratio():
         check_identify_event(output[0], identify_event)
 
 
+def test_sampled_out_migration_op_event_does_not_suppress_index_event():
+    with DefaultTestProcessor() as ep:
+        migration_event = MigrationOpEvent(
+            timestamp, context, flag_with_0_sampling_ratio.key, flag_with_0_sampling_ratio, Operation.READ, Stage.OFF,
+            EvaluationDetail('off', 0, {'kind': 'FALLTHROUGH'}), {Origin.OLD}, None, None, set(), {}
+        )
+        ep.send_event(migration_event)
+        custom_event = EventInputCustom(timestamp, context, 'eventkey', {'thing': 'stuff'})
+        ep.send_event(custom_event)
+
+        output = flush_and_get_events(ep)
+        assert len(output) == 2
+        check_index_event(output[0], custom_event)
+        check_custom_event(output[1], custom_event)
+
+
+def test_migration_op_event_does_not_mark_its_context_as_seen():
+    with DefaultTestProcessor() as ep:
+        migration_event = MigrationOpEvent(
+            timestamp, context, flag.key, flag, Operation.READ, Stage.OFF,
+            EvaluationDetail('off', 0, {'kind': 'FALLTHROUGH'}), {Origin.OLD}, None, None, set(), {}
+        )
+        ep.send_event(migration_event)
+        custom_event = EventInputCustom(timestamp, context, 'eventkey', {'thing': 'stuff'})
+        ep.send_event(custom_event)
+
+        output = flush_and_get_events(ep)
+        assert len(output) == 3
+        check_migration_op_event(output[0], migration_event)
+        check_index_event(output[1], custom_event)
+        check_custom_event(output[2], custom_event)
+
+
 @pytest.mark.parametrize(
     "operation,default_stage",
     [

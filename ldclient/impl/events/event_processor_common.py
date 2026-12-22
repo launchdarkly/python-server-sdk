@@ -265,6 +265,14 @@ class EventDispatcherBase:
         debug_event: Optional[DebugEvent] = None
         sampling_ratio = 1 if event.sampling_ratio is None else event.sampling_ratio
 
+        # A migration op event carries its full context but takes no part in context deduplication:
+        # it emits no index event and does not mark its context as seen, so a later feature or
+        # custom event for the context still introduces it, even if this event is sampled out.
+        if isinstance(event, MigrationOpEvent):
+            if self._sampler.sample(sampling_ratio):
+                self._outbox.add_event(event)
+            return
+
         if isinstance(event, EventInputEvaluation):
             context = event.context
             if not event.exclude_from_summaries:
@@ -286,8 +294,6 @@ class EventDispatcherBase:
             full_event = event
         elif isinstance(event, EventInputCustom):
             context = event.context
-            full_event = event
-        elif isinstance(event, MigrationOpEvent):
             full_event = event
 
         self._get_indexable_context(event, lambda c: self._outbox.add_event(IndexEvent(event.timestamp, c)))
@@ -313,7 +319,7 @@ class EventDispatcherBase:
         if already_seen:
             self._deduplicated_contexts += 1
             return
-        elif isinstance(event, EventInputIdentify) or isinstance(event, MigrationOpEvent):
+        elif isinstance(event, EventInputIdentify):
             return
 
         block(context)

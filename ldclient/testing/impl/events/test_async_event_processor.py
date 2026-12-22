@@ -21,6 +21,7 @@ import pytest
 
 from ldclient.async_config import AsyncConfig
 from ldclient.context import Context
+from ldclient.evaluation import EvaluationDetail
 from ldclient.impl.aio.concurrency import AsyncEvent, AsyncQueue
 from ldclient.impl.events.async_event_processor import (
     DefaultAsyncEventProcessor,
@@ -36,6 +37,8 @@ from ldclient.impl.events.types import (
     EventInputEvaluation,
     EventInputIdentify
 )
+from ldclient.migrations.tracker import MigrationOpEvent
+from ldclient.migrations.types import Operation, Origin, Stage
 from ldclient.testing.builders import FlagBuilder
 from ldclient.testing.stub_util import _MockHTTPHeaderDict, decode_request_body
 
@@ -277,6 +280,35 @@ async def test_two_events_for_same_context_only_produce_one_index_event():
         assert output[1]['kind'] == 'feature'
         assert output[2]['kind'] == 'feature'
         assert output[3]['kind'] == 'summary'
+
+
+async def test_sampled_out_migration_op_event_does_not_suppress_index_event():
+    mock_http = MockAioHttp()
+    async with make_processor(mock_http) as ep:
+        flag_with_0_sampling_ratio = FlagBuilder('flagkey').version(3).sampling_ratio(0).build()
+        ep.send_event(MigrationOpEvent(
+            timestamp, context, flag_with_0_sampling_ratio.key, flag_with_0_sampling_ratio, Operation.READ, Stage.OFF,
+            EvaluationDetail('off', 0, {'kind': 'FALLTHROUGH'}), {Origin.OLD}, None, None, set(), {}
+        ))
+        ep.send_event(EventInputCustom(timestamp, context, 'eventkey'))
+
+        output = await flush_and_get_events(ep, mock_http)
+        assert [e['kind'] for e in output] == ['index', 'custom']
+        assert output[0]['context'] == context.to_dict()
+
+
+async def test_migration_op_event_does_not_mark_its_context_as_seen():
+    mock_http = MockAioHttp()
+    async with make_processor(mock_http) as ep:
+        ep.send_event(MigrationOpEvent(
+            timestamp, context, flag.key, flag, Operation.READ, Stage.OFF,
+            EvaluationDetail('off', 0, {'kind': 'FALLTHROUGH'}), {Origin.OLD}, None, None, set(), {}
+        ))
+        ep.send_event(EventInputCustom(timestamp, context, 'eventkey'))
+
+        output = await flush_and_get_events(ep, mock_http)
+        assert [e['kind'] for e in output] == ['migration_op', 'index', 'custom']
+        assert output[1]['context'] == context.to_dict()
 
 
 async def test_nontracked_events_are_summarized():
