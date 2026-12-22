@@ -403,7 +403,11 @@ class FDv2(_FDv2Base, DataSystem):
             # configured FDv2 chain and switch terminally to the FDv1 Fallback
             # Synchronizer (or transition to OFF if none is configured).
             if fallback_requested:
-                if self._fdv1_fallback_synchronizer_builder is not None:
+                if len(self._synchronizers) == 0:
+                    # The FDv1 fallback only stands in for configured FDv2 synchronizers. With
+                    # none configured, an initializer's FDv1 Fallback Directive does not start it.
+                    log.warning("Initializer requested FDv1 fallback, but no FDv2 synchronizer is configured; not falling back")
+                elif self._fdv1_fallback_synchronizer_builder is not None:
                     log.warning("Falling back to FDv1 protocol")
                     self._synchronizers = [self._fdv1_fallback_synchronizer_builder]
                 else:

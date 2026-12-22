@@ -1039,3 +1039,46 @@ def test_stop_accepts_an_initializer_in_progress_without_a_stop_method(caplog):
     release.join()
 
     assert not any(record.levelno >= logging.ERROR for record in caplog.records)
+
+
+class _CountingBuilder(DataSourceBuilder):  # pylint: disable=too-few-public-methods
+    """Counts the synchronizers it is asked to build. The tests expect it never to build one."""
+
+    def __init__(self):
+        self.build_count = 0
+
+    def build(self, _config):
+        self.build_count += 1
+        raise AssertionError("the FDv1 fallback synchronizer was built")
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        _Success(value=_basis_with_one_flag("init-flag", fallback_to_fdv1=True)),
+        _Fail(error="boom", exception=None, headers={_LD_FD_FALLBACK_HEADER: 'true'}),
+    ],
+    ids=["payload", "error"],
+)
+def test_fdv2_initializer_fallback_without_synchronizers_does_not_engage_fdv1(result):
+    # The FDv1 fallback stands in for the configured FDv2 synchronizers, so with none
+    # configured the directive must not start it.
+    fdv1 = _CountingBuilder()
+    data_system_config = DataSystemConfig(
+        initializers=[_InitializerBuilder(_StaticInitializer("fallback-initializer", result))],
+        synchronizers=None,
+        fdv1_fallback_synchronizer=fdv1,
+    )
+    fdv2 = FDv2(Config(sdk_key="dummy"), data_system_config)
+
+    set_on_ready = Event()
+    fdv2.start(set_on_ready)
+    assert set_on_ready.wait(1), "Data system did not become ready in time"
+
+    # The main loop ends without starting a synchronizer thread.
+    main_thread = fdv2._threads[0]
+    main_thread.join(1)
+    assert not main_thread.is_alive()
+    assert len(fdv2._threads) == 1
+    assert fdv1.build_count == 0
+    fdv2.stop()
