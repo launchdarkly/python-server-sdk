@@ -631,7 +631,10 @@ class FDv2(_FDv2Base, DataSystem):
                 set_on_ready.set()
                 with self._lock.write():
                     if self._active_synchronizer is not None:
-                        self._active_synchronizer.stop()
+                        try:
+                            self._active_synchronizer.stop()
+                        except Exception as e:
+                            log.error("Error stopping active data source: %s", e)
                     self._active_synchronizer = None
 
         sync_thread = Thread(
@@ -778,7 +781,11 @@ class FDv2(_FDv2Base, DataSystem):
         finally:
             with self._lock.write():
                 self._active_action_queue = None
-            synchronizer.stop()
+            # A failing stop must not end the synchronizer loop, so it is only logged.
+            try:
+                synchronizer.stop()
+            except Exception as e:
+                log.error("Error stopping synchronizer %s: %s", synchronizer.name, e)
             timer.stop()
 
             sync_reader.join(0.5)

@@ -99,6 +99,27 @@ class _ScriptedAsyncBuilder(DataSourceBuilder):
         return MockAsyncSynchronizer(script)
 
 
+class _FailingStopAsyncSynchronizer(MockAsyncSynchronizer):
+    """A mock synchronizer whose stop raises after it ends the sync."""
+
+    async def stop(self) -> None:
+        await super().stop()
+        raise RuntimeError("stop failed")
+
+
+class _SequenceAsyncBuilder(DataSourceBuilder):
+    """Builds each synchronizer in turn, repeating the last as many times as needed."""
+
+    def __init__(self, synchronizers: List[MockAsyncSynchronizer]):
+        self._synchronizers = synchronizers
+        self.build_count = 0
+
+    def build(self, _: DataSourceBuilderConfig) -> MockAsyncSynchronizer:
+        synchronizer = self._synchronizers[min(self.build_count, len(self._synchronizers) - 1)]
+        self.build_count += 1
+        return synchronizer
+
+
 @pytest.fixture
 def short_park_delays(monkeypatch):
     """Shortens the park delay to 200 ms and the failover delay to 10 ms, with no jitter."""
@@ -656,6 +677,29 @@ async def test_async_fdv2_parks_a_synchronizer_that_fails_to_build(short_park_de
 
     # The status reported the build error.
     assert any(status.error is not None and "build failed" in status.error.message for status in statuses)
+
+    await fdv2.stop()
+
+
+@pytest.mark.asyncio
+async def test_async_fdv2_keeps_running_when_a_synchronizer_stop_raises(short_park_delays):
+    builder = _SequenceAsyncBuilder([
+        # The first run reports an unexpected failure, and stopping it raises.
+        _FailingStopAsyncSynchronizer([Update(state=DataSourceState.INTERRUPTED, unexpected_failure=True)]),
+        # The run after the park delivers a flag.
+        MockAsyncSynchronizer([_make_valid_update()]),
+    ])
+    fdv2 = AsyncFDv2(AsyncConfig(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
+    flag_seen = asyncio.Event()
+    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+
+    # Start the data system with a synchronizer whose stop raises.
+    fdv2.start(asyncio.Event())
+
+    # The synchronizer is parked and built again instead of ending the synchronizer loop.
+    await asyncio.wait_for(flag_seen.wait(), timeout=2)
+    assert builder.build_count == 2
+    assert fdv2.data_source_status_provider.status.state == DataSourceState.VALID
 
     await fdv2.stop()
 
