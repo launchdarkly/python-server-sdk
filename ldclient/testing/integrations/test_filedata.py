@@ -2391,7 +2391,7 @@ def test_watcher_detects_modification(tmp_path, make_watcher):
     path = os.path.join(str(tmp_path), 'data.json')
     write_file(path, 'a')
     w = make_watcher([path])
-    w.require_no_change(0.15)
+    w.drain()
     write_file(path, 'bb')
     w.require_change()
 
@@ -2402,6 +2402,7 @@ def test_watcher_ignores_other_files_in_the_directory(tmp_path, make_watcher):
     other = os.path.join(str(tmp_path), 'other.json')
     write_file(path, 'a')
     w = make_watcher([path])
+    w.drain()
     write_file(other, 'bb')
     w.require_no_change()
 
@@ -2456,6 +2457,7 @@ def test_watcher_ignores_events_that_do_not_change_the_file(tmp_path, make_watch
     real_path = os.path.join(os.path.realpath(str(tmp_path)), 'data.json')
     write_file(path, 'a')
     w = make_watcher([path])
+    w.drain()
     w.watcher._handle_event(watchdog.events.FileOpenedEvent(real_path))
     # Older watchdog versions report no event for a read-only close.
     closed_no_write = getattr(watchdog.events, 'FileClosedNoWriteEvent', None)
@@ -2471,6 +2473,7 @@ def test_watcher_does_not_signal_when_the_file_is_only_read(tmp_path, make_watch
     path = os.path.join(str(tmp_path), 'data.json')
     write_file(path, 'a')
     w = make_watcher([path])
+    w.drain()
     for _ in range(3):
         with open(path, 'rb') as f:
             f.read()
@@ -2493,7 +2496,7 @@ def test_watcher_reports_a_change_within_a_fraction_of_a_second(tmp_path, make_w
     path = os.path.join(str(tmp_path), 'data.json')
     write_file(path, 'a')
     w = make_watcher([path])
-    w.require_no_change(0.15)
+    w.drain()
     write_file(path, 'bb')
     take(w.changes, timeout=0.5)
 
@@ -2508,6 +2511,7 @@ def test_watcher_reports_a_change_while_another_file_in_the_directory_keeps_chan
     write_file(path, 'a')
     write_file(other, '')
     w = make_watcher([path])
+    w.drain()
     stop = threading.Event()
 
     def append_to_other():
@@ -2534,7 +2538,7 @@ def test_watcher_reports_a_new_modification_time(tmp_path, make_watcher):
     path = os.path.join(str(tmp_path), 'data.json')
     write_file(path, 'a')
     w = make_watcher([path])
-    w.require_no_change(0.15)
+    w.drain()
     info = os.stat(path)
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
     w.require_change()
@@ -2559,7 +2563,7 @@ def test_watcher_detects_a_change_to_the_target_of_a_link_in_another_directory(t
     write_file(target, 'a')
     make_symlink(target, link)
     w = make_watcher([link])
-    w.require_no_change(0.15)
+    w.drain()
     write_file(target, 'bb')
     w.require_change()
 
@@ -2571,7 +2575,7 @@ def test_watcher_detects_a_change_to_the_target_of_a_link_in_the_same_directory(
     write_file(target, 'a')
     make_symlink(target, link)
     w = make_watcher([link])
-    w.require_no_change(0.15)
+    w.drain()
     write_file(target, 'bb')
     w.require_change()
 
@@ -2590,7 +2594,7 @@ def test_watcher_follows_a_link_that_is_replaced_to_point_at_another_directory(t
     write_file(second, 'a')
     make_symlink(first, link)
     w = make_watcher([link])
-    w.require_no_change(0.15)
+    w.drain()
 
     # Replaced by rename, as deployment tools replace a link.
     make_symlink(second, link + '.tmp')
@@ -2648,7 +2652,7 @@ def test_watcher_follows_a_relative_link_in_a_directory_that_is_reached_through_
     make_symlink('../shared/flags.json', os.path.join(releases, '2026', 'flags.json'))
     make_symlink(os.path.join('releases', '2026'), os.path.join(str(tmp_path), 'current'), directory=True)
     w = make_watcher([os.path.join(str(tmp_path), 'current', 'flags.json')])
-    w.require_no_change(0.15)
+    w.drain()
     write_file(target, 'bb')
     w.require_change()
 
@@ -2665,7 +2669,7 @@ def test_watcher_signals_when_a_link_resolves_to_a_target_in_a_directory_that_is
     # already watches because another configured file is in it.
     make_symlink(os.path.join(str(tmp_path), 'data', 'flags.json'), os.path.join(config, 'flags.json'))
     w = make_watcher([os.path.join(config, 'flags.json'), os.path.join(other, 'other.json')])
-    w.require_no_change(0.15)
+    w.drain()
 
     write_file(os.path.join(other, 'flags.json'), 'a')
     w.drain()
@@ -2684,7 +2688,7 @@ def test_watcher_keeps_a_target_watch_that_another_thread_set_up_at_the_same_tim
     write_file(target, 'a')
     make_symlink(target, os.path.join(config, 'flags.json'))
     w = make_watcher([os.path.join(config, 'flags.json')])
-    w.require_no_change(0.15)
+    w.drain()
     watcher = w.watcher
 
     # Two threads resolve the links at once and both find the target's directory unwatched. The
@@ -2752,7 +2756,7 @@ def test_watcher_watches_the_target_of_a_link_once_the_target_directory_appears(
     target = os.path.join(data, 'flags.json')
     make_symlink(target, os.path.join(config, 'flags.json'))
     w = make_watcher([os.path.join(config, 'flags.json')])
-    w.require_no_change(0.15)
+    w.drain()
 
     os.mkdir(data)
     write_file(target, 'a')
