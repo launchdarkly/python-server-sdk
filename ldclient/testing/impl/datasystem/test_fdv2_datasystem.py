@@ -487,16 +487,15 @@ def test_fdv2_keeps_running_when_a_synchronizer_stop_raises(short_park_delays):
         _ScriptedSynchronizer([Update(state=DataSourceState.VALID, change_set=_basis_with_one_flag("restarted-flag", False).change_set)]),
     ])
     fdv2 = FDv2(Config(sdk_key="dummy"), DataSystemConfig(initializers=None, synchronizers=[builder]))
-    flag_seen = Event()
-    fdv2.flag_change_listeners.add(lambda flag_change: flag_seen.set())
+    valid = Event()
+    fdv2.data_source_status_provider.add_listener(lambda status: valid.set() if status.state == DataSourceState.VALID else None)
 
     # Start the data system with a synchronizer whose stop raises.
     fdv2.start(Event())
 
-    # The synchronizer is parked and built again instead of ending the synchronizer loop.
-    assert flag_seen.wait(2), "The synchronizer loop ended when a synchronizer's stop raised"
+    # The synchronizer is parked and built again, and the second run reports VALID.
+    assert valid.wait(2), "The synchronizer loop ended when a synchronizer's stop raised"
     assert builder.build_count == 2
-    assert fdv2.data_source_status_provider.status.state == DataSourceState.VALID
 
     fdv2.stop()
 
