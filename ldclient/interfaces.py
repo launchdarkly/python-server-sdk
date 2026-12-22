@@ -620,9 +620,11 @@ class AsyncEventProcessor(ABC):
     @abstractmethod
     async def flush_and_wait(self, timeout: float) -> bool:
         """
-        Flushes any buffered events and waits for delivery to complete, up to ``timeout`` seconds.
-        Returns True if delivery completed within the timeout, or False if it timed out. Unlike
-        ``stop``, this does not shut down the event processor.
+        Flushes any buffered events and waits for the flush to finish, up to ``timeout`` seconds.
+        Returns True if the flush finished within the timeout, or False if it timed out. While
+        event delivery is paused after an unexpected error, a flush finishes without sending the
+        events, and this still returns True. Unlike ``stop``, this does not shut down the event
+        processor.
         """
 
     @abstractmethod
