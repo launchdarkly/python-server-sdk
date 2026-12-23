@@ -124,3 +124,21 @@ class TestEvaluatorBucketing:
         assert _bucket_context(seed, context1, None, key, salt, None) == _bucket_context(seed, multi, 'user', key, salt, None)
         assert _bucket_context(seed, context2, 'kind2', key, salt, None) == _bucket_context(seed, multi, 'kind2', key, salt, None)
         assert _bucket_context(seed, multi, 'user', key, salt, None) != _bucket_context(seed, multi, 'kind2', key, salt, None)
+
+    @pytest.mark.parametrize('context', [Context.create('userkey'), Context.create_multi(Context.create('userkey'), Context.create('otherkey', 'other'))], ids=['single', 'multi'])
+    @pytest.mark.parametrize('kind', [None, 'experiment'])
+    def test_missing_context_kind_skips_zero_weight_variations(self, context, kind):
+        flag = FlagBuilder('key').salt('salt').build()
+        rollout = {
+            'contextKind': 'org',
+            'variations': [
+                {'variation': 0, 'weight': 0},
+                {'variation': 2, 'weight': 0},
+                {'variation': 1, 'weight': 100000},
+            ],
+        }
+        if kind is not None:
+            rollout['kind'] = kind
+            rollout['seed'] = 61
+        rule = VariationOrRollout({'rollout': rollout})
+        assert _variation_index_for_context(flag, rule, context) == (1, False)

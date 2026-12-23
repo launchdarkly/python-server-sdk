@@ -420,3 +420,13 @@ async def _raises_on_get_flag(key):
 
 async def _raises_on_get_segment(key):
     raise Exception("unexpected segment lookup: " + key)
+
+
+@pytest.mark.asyncio
+async def test_segment_rule_with_zero_weight_does_not_match_context_without_rollout_context_kind():
+    context = Context.create('foo')
+    segment = SegmentBuilder('test').rules(SegmentRuleBuilder().weight(0).rollout_context_kind('org').clauses(make_clause_matching_context(context)).build()).build()
+    evaluator = AsyncEvaluatorBuilder().with_segment(segment).build()
+    flag = make_boolean_flag_matching_segment(segment)
+    result = await evaluator.evaluate(flag, context, event_factory)
+    assert result.detail.value is False
