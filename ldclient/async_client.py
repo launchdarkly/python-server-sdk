@@ -351,6 +351,9 @@ class AsyncLDClient:
         Note that event delivery is asynchronous, so the event may not actually be sent until later;
         see :func:`flush()`.
 
+        The SDK keeps a reference to the ``data`` object until it sends the event. Do not modify
+        ``data`` after you call this method. If you modify it, the event contains the changed data.
+
         :param event_name: the name of the event
         :param context: the evaluation context associated with the event
         :param data: optional additional data associated with the event
@@ -432,6 +435,15 @@ class AsyncLDClient:
     async def variation(self, key: str, context: Context, default: Any) -> Any:
         """Calculates the value of a feature flag for a given context.
 
+        If the value is a list or a dictionary, the SDK can return the same object that it keeps in
+        its flag data. Do not modify this object. A change to it also changes the stored flag
+        value, so later evaluations and analytics events use the changed value. If you must
+        change the value, make a copy first, for example with ``copy.deepcopy()``.
+
+        The SDK keeps a reference to the ``default`` object until it sends analytics events. Do not
+        modify ``default`` after you call this method. If you modify it, the events contain the
+        changed value.
+
         :param key: the unique key for the feature flag
         :param context: the evaluation context
         :param default: the default value of the flag, to be used if the value is not
@@ -451,6 +463,15 @@ class AsyncLDClient:
 
         The ``reason`` property in the result will also be included in analytics events, if you are
         capturing detailed event data for this flag.
+
+        If the ``value`` property is a list or a dictionary, it can be the same object that the SDK
+        keeps in its flag data. Do not modify this object. A change to it also changes the stored
+        flag value, so later evaluations and analytics events use the changed value. If you must
+        change the value, make a copy first, for example with ``copy.deepcopy()``.
+
+        The SDK keeps a reference to the ``default`` object until it sends analytics events. Do not
+        modify ``default`` after you call this method. If you modify it, the events contain the
+        changed value.
 
         :param key: the unique key for the feature flag
         :param context: the evaluation context
@@ -577,6 +598,10 @@ class AsyncLDClient:
         `Bootstrapping <https://docs.launchdarkly.com/sdk/features/bootstrapping#javascript>`_.
 
         This method does not send analytics events back to LaunchDarkly.
+
+        If a flag value in the result is a list or a dictionary, it can be the same object that the
+        SDK keeps in its flag data. Do not modify these objects. A change to one of them also
+        changes the stored flag value. If you must change a value, make a copy first.
 
         :param context: the end context requesting the feature flags
         :param kwargs: optional parameters affecting how the state is computed - see below
