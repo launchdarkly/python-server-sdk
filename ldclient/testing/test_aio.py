@@ -574,6 +574,7 @@ class TestTransportParity:
     async def test_request_falls_back_to_env_proxy(self, monkeypatch):
         monkeypatch.setenv('https_proxy', 'http://env-proxy:8080')
         monkeypatch.delenv('no_proxy', raising=False)
+        monkeypatch.delenv('NO_PROXY', raising=False)
         session = _RecordingSession()
         transport = AsyncHTTPTransport(Config('sdk-key'), client=session)
         await transport.request('GET', 'https://x.launchdarkly.com/p')

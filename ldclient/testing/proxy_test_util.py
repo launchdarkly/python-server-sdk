@@ -18,6 +18,8 @@ def do_proxy_tests(action, action_method, monkeypatch):
             target_uri = 'https://not-real' if secure else 'http://not-real'
             if use_env_vars:
                 monkeypatch.setenv('https_proxy' if secure else 'http_proxy', proxy_uri)
+                monkeypatch.delenv('no_proxy', raising=False)
+                monkeypatch.delenv('NO_PROXY', raising=False)
             config = Config(sdk_key='sdk_key', base_uri=target_uri, events_uri=target_uri, stream_uri=target_uri, http=HTTPConfig(http_proxy=proxy_uri), diagnostic_opt_out=True)
             try:
                 action(server, config, secure)
