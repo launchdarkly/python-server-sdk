@@ -421,10 +421,12 @@ class AsyncLDClient:
         self._event_processor.flush()
 
     async def flush_and_wait(self, timeout: float) -> bool:
-        """Flushes all pending analytics events and waits for delivery to complete.
+        """Flushes all pending analytics events and waits for the flush to finish.
 
         Unlike :meth:`flush`, this waits for the buffered events to be delivered, up to ``timeout``
-        seconds. Returns True if delivery completed within the timeout, or False if it timed out.
+        seconds. Returns True if the flush finished within the timeout, or False if it timed out.
+        While event delivery is paused after an unexpected error, a flush finishes without sending
+        the events, and this still returns True.
 
         :param timeout: the maximum number of seconds to wait for delivery
         """
