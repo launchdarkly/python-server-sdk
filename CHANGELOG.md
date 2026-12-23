@@ -2,6 +2,15 @@
 
 All notable changes to the LaunchDarkly Python SDK will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [9.23.1](https://github.com/launchdarkly/python-server-sdk/compare/9.23.0...9.23.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* Don't engage the FDv1 fallback when no FDv2 synchronizer is configured ([#622](https://github.com/launchdarkly/python-server-sdk/issues/622)) ([0caf15d](https://github.com/launchdarkly/python-server-sdk/commit/0caf15dc1c61bc175392d8e164e95c87c8ff3f8b))
+* Keep the FDv2 synchronizer loop running when a synchronizer's stop raises ([#626](https://github.com/launchdarkly/python-server-sdk/issues/626)) ([fa7f18d](https://github.com/launchdarkly/python-server-sdk/commit/fa7f18d56400a36471d278d54b081ebce4655f36))
+* Stop the FDv2 synchronizer loop when stop runs before the next synchronizer is built ([#625](https://github.com/launchdarkly/python-server-sdk/issues/625)) ([8a36311](https://github.com/launchdarkly/python-server-sdk/commit/8a363110e109e2ce37f6e222684c0f3821491b4f))
+
 ## [9.23.0](https://github.com/launchdarkly/python-server-sdk/compare/9.22.0...9.23.0) (2026-12-21)
 
 
