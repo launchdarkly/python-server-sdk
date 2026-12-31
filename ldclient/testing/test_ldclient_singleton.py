@@ -1,4 +1,9 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import Mock
+
+import pytest
 
 import ldclient
 from ldclient import _reset_client
@@ -53,6 +58,47 @@ def test_set_sdk_key_after_init():
                 assert r.headers['Authorization'] == sdk_key
             finally:
                 _reset_client()
+
+
+@pytest.mark.parametrize("phase", ["construct", "close"])
+def test_get_during_reconfiguration(monkeypatch, phase):
+    _reset_client()
+    started = Event()
+    resume = Event()
+    original = Mock()
+    replacement = Mock()
+
+    def pause(*args, **kwargs):
+        started.set()
+        assert resume.wait(10)
+        return replacement
+
+    factory = Mock(return_value=original)
+    monkeypatch.setattr(ldclient, "LDClient", factory)
+    try:
+        ldclient.set_config(Config(sdk_key, offline=True))
+        factory.assert_not_called()
+        assert ldclient.get() is original
+        factory.return_value = replacement
+        if phase == "construct":
+            factory.side_effect = pause
+        else:
+            original.close.side_effect = pause
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            update = executor.submit(ldclient.set_config, Config("new-key", offline=True))
+            try:
+                assert started.wait(5)
+                current = executor.submit(ldclient.get).result(timeout=2)
+                assert current is (original if phase == "construct" else replacement)
+            finally:
+                resume.set()
+            update.result(timeout=5)
+        assert ldclient.get() is replacement
+        original.close.assert_called_once_with()
+        replacement.close.assert_not_called()
+    finally:
+        _reset_client()
 
 
 def test_set_config():

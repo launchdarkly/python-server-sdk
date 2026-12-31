@@ -2,6 +2,8 @@
 The ldclient module contains the most common top-level entry points for the SDK.
 """
 
+from threading import Lock as _Lock
+
 from ldclient.impl.rwlock import ReadWriteLock as _ReadWriteLock
 from ldclient.impl.util import Result, log
 from ldclient.version import VERSION
@@ -20,6 +22,7 @@ start_wait = 5
 __client = None
 __config = None
 __lock = _ReadWriteLock()
+__update_lock = _Lock()
 
 
 def set_config(config: Config):
@@ -27,24 +30,32 @@ def set_config(config: Config):
 
     If this is called prior to :func:`ldclient.get()`, it stores the configuration that will be used when the
     client is initialized. If it is called after the client has already been initialized, the client will be
-    re-initialized with the new configuration (this will result in the next call to :func:`ldclient.get()`
-    returning a new client instance).
+    re-initialized with the new configuration. Calls to :func:`ldclient.get()` return the existing instance
+    until the replacement is installed.
 
     :param config: the client configuration
     """
     global __config
     global __client
-    global __lock
-    with __lock.write():
+    with __update_lock:
+        with __lock.write():
+            old_client = __client
+            if old_client is None:
+                __config = config
+                return
+
+        # Keep the current client available to get() while its replacement starts.
+        new_client = None
         try:
-            if __client:
-                log.info("Reinitializing LaunchDarkly Client " + VERSION + " with new config")
-                new_client = LDClient(config=config, start_wait=start_wait)
-                old_client = __client
-                __client = new_client
-                old_client.close()
+            log.info("Reinitializing LaunchDarkly Client " + VERSION + " with new config")
+            new_client = LDClient(config=config, start_wait=start_wait)
         finally:
-            __config = config
+            with __lock.write():
+                if new_client is not None:
+                    __client = new_client
+                __config = config
+
+    old_client.close()
 
 
 def get() -> LDClient:
@@ -76,11 +87,10 @@ def get() -> LDClient:
 # for testing only
 def _reset_client():
     global __client
-    global __lock
-    c = None
-    with __lock.write():
-        c = __client
-        __client = None
+    with __update_lock:
+        with __lock.write():
+            c = __client
+            __client = None
     if c:
         c.close()
 
