@@ -708,6 +708,23 @@ def test_periodic_diagnostic_includes_deduplicated_users():
         assert diag_event['deduplicatedUsers'] == 1
 
 
+def test_periodic_diagnostic_does_not_count_identify_as_deduplicated_user():
+    with DefaultTestProcessor(diagnostic_opt_out=False) as ep:
+        # Ignore init event
+        flush_and_get_events(ep)
+        # Identifying an already-seen context should not increment deduplicatedUsers
+        ep.send_event(EventInputIdentify(timestamp, context))
+        ep.send_event(EventInputIdentify(timestamp, context))
+        flush_and_get_events(ep)
+
+        ep._send_diagnostic()
+        diag_event = flush_and_get_events(ep)
+        assert len(diag_event) == 8
+        assert diag_event['kind'] == 'diagnostic'
+        assert diag_event['eventsInLastBatch'] == 2
+        assert diag_event['deduplicatedUsers'] == 0
+
+
 def test_no_more_payloads_are_sent_during_cooldown_after_401_error():
     verify_cooldown_http_error(401)
 

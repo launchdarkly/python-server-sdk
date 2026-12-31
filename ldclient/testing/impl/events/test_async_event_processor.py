@@ -425,6 +425,24 @@ async def test_periodic_diagnostic_includes_deduplicated_users():
         assert diag_event['deduplicatedUsers'] == 1
 
 
+async def test_periodic_diagnostic_does_not_count_identify_as_deduplicated_user():
+    mock_http = MockAioHttp()
+    async with make_processor(mock_http, diagnostic_opt_out=False) as ep:
+        # Ignore init event
+        await flush_and_get_events(ep, mock_http)
+        # Identifying an already-seen context should not increment deduplicatedUsers
+        ep.send_event(EventInputIdentify(timestamp, context))
+        ep.send_event(EventInputIdentify(timestamp, context))
+        await flush_and_get_events(ep, mock_http)
+
+        await ep._send_diagnostic()
+        diag_event = await flush_and_get_events(ep, mock_http)
+        assert len(diag_event) == 8
+        assert diag_event['kind'] == 'diagnostic'
+        assert diag_event['eventsInLastBatch'] == 2
+        assert diag_event['deduplicatedUsers'] == 0
+
+
 async def test_event_schema_not_set_on_diagnostic_send():
     mock_http = MockAioHttp()
     async with make_processor(mock_http, diagnostic_opt_out=False) as ep:

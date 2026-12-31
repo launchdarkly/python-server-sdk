@@ -332,10 +332,10 @@ class EventDispatcherBase:
             return
 
         already_seen = self._context_keys.put(context.fully_qualified_key, True)
+        if isinstance(event, EventInputIdentify):
+            return
         if already_seen:
             self._deduplicated_contexts += 1
-            return
-        elif isinstance(event, EventInputIdentify):
             return
 
         block(context)
