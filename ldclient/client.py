@@ -83,8 +83,12 @@ class LDClient:
         self._config._validate()
 
         self._event_processor = None
-        self._closed = False
-        self._close_lock = threading.RLock()
+        # Pids that have claimed close(), keyed by pid like _fork_warned_pids:
+        # dict.setdefault is atomic in CPython, so exactly one closer wins
+        # without a lock -- a lock held while stopping components could
+        # deadlock against a listener that calls close() on a worker thread
+        # shutdown joins, and a lock held at fork is inherited locked.
+        self._closed_pids: Dict[int, object] = {}
         self._event_factory_default = EventFactory(False)
         self._event_factory_with_reasons = EventFactory(True)
 
@@ -166,10 +170,8 @@ class LDClient:
 
     def __start_up(self, start_wait: float):
         # A fresh start (including postfork()) builds fresh components, so the
-        # client is open again even if a previous incarnation was closed. The
-        # lock is recreated too: a lock inherited across a fork may be locked.
-        self._closed = False
-        self._close_lock = threading.RLock()
+        # client is open again even if a previous incarnation was closed.
+        self._closed_pids = {}
 
         environment_metadata = get_environment_metadata(self._config, "python-server-sdk")
         plugin_hooks = get_plugin_hooks(self._config.plugins, environment_metadata)
@@ -301,17 +303,21 @@ class LDClient:
         raised, so the remaining components are never orphaned.
         """
         self._check_forked()
-        with self._close_lock:
-            if self._closed:
-                return
-            self._closed = True
+        # Claim the close atomically, then stop components holding no lock:
+        # a component may reach a listener that calls close() again (on this
+        # thread or a worker shutdown joins), and that call must return
+        # rather than wait. Keying by pid also lets a forked child close
+        # even if the parent claimed close() before the fork.
+        token = object()
+        if self._closed_pids.setdefault(os.getpid(), token) is not token:
+            return
 
-            log.info("Closing LaunchDarkly client..")
-            self._stop_components((
-                ("event processor", self._event_processor.stop),
-                ("data system", self._data_system.stop),
-                ("big segment store manager", self.__big_segment_store_manager.stop),
-            ))
+        log.info("Closing LaunchDarkly client..")
+        self._stop_components((
+            ("event processor", self._event_processor.stop),
+            ("data system", self._data_system.stop),
+            ("big segment store manager", self.__big_segment_store_manager.stop),
+        ))
 
     def _close_components(self):
         """
@@ -323,10 +329,10 @@ class LDClient:
             ("data system", self._data_system.stop),
             ("big segment store manager", self.__big_segment_store_manager.stop),
             ("event processor", self._event_processor.stop),
-        ))
+        ), context=" after a failed start")
 
     @staticmethod
-    def _stop_components(components):
+    def _stop_components(components, context=""):
         """
         Stops each component, logging and continuing past any that fail.
 
@@ -339,7 +345,7 @@ class LDClient:
             try:
                 stop()
             except Exception as e:
-                log.warning("Error stopping the %s: %s", name, e)
+                log.warning("Error stopping the %s%s: %s", name, context, e)
 
     # These magic methods allow a client object to be automatically cleaned up by the "with" scope operator
     def __enter__(self):

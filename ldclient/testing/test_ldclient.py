@@ -257,3 +257,20 @@ def test_close_is_idempotent():
     # Each component -- including the application's big segment store -- is
     # stopped exactly once, however many times close() is called.
     assert stopped == ["event_processor", "data_system", "big_segment_store"]
+
+
+def test_close_from_within_component_stop_does_not_deadlock_or_double_stop():
+    stopped = []
+    client = _client_with_recording_components(stopped)
+    original_stop = client._event_processor.stop
+
+    def reentrant_stop():
+        # A listener reached while stopping may call close() again; it must
+        # return immediately instead of waiting on the in-progress close.
+        client.close()
+        original_stop()
+
+    client._event_processor.stop = reentrant_stop
+    client.close()
+
+    assert stopped == ["event_processor", "data_system", "big_segment_store"]
