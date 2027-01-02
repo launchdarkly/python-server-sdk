@@ -176,15 +176,27 @@ class AsyncLDClient:
                 await self._close_components()
 
     async def _close_components(self):
-        """Stop the SDK components and release the shared HTTP session."""
+        """Stop the SDK components and release the shared HTTP session.
+
+        Every component is stopped even if stopping one of them fails; the
+        failure is logged rather than raised, so the remaining components --
+        including the application's own ``BigSegmentStore``, whose ``stop()``
+        the big segment store manager calls -- are never orphaned.
+        """
         log.info("Closing LaunchDarkly client..")
 
-        await self._data_system.stop()
-        await self.__big_segment_store_manager.stop()
-
-        # The event processor is last because it may still be sending events the
-        # other components generated.
-        await self._event_processor.stop()
+        components = (
+            ("data system", self._data_system.stop),
+            ("big segment store manager", self.__big_segment_store_manager.stop),
+            # The event processor is last because it may still be sending
+            # events the other components generated.
+            ("event processor", self._event_processor.stop),
+        )
+        for name, stop in components:
+            try:
+                await stop()
+            except Exception as e:
+                log.warning("Error stopping the %s: %s", name, e)
 
         if self._session is not None:
             try:

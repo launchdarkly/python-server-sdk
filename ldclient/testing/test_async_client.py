@@ -548,3 +548,47 @@ async def test_cached_data_warnings_are_logged_once_per_client(caplog):
     assert all_flags_warnings[0].endswith('This message is logged once.')
 
     await client.close()
+
+
+class _RecordingAsyncComponent:
+    """Component stub that records stop() calls, optionally raising."""
+
+    def __init__(self, name, stopped, error=None):
+        self._name = name
+        self._stopped = stopped
+        self._error = error
+
+    async def stop(self):
+        self._stopped.append(self._name)
+        if self._error is not None:
+            raise self._error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failing", ["data_system", "big_segment_store", "event_processor"]
+)
+async def test_close_stops_every_component_even_if_one_fails(failing):
+    """A component failing to stop does not orphan the remaining ones."""
+    client = AsyncLDClient(_offline_config())
+    await client.start()
+
+    stopped = []
+    components = {
+        name: _RecordingAsyncComponent(
+            name,
+            stopped,
+            error=RuntimeError("stop failed") if name == failing else None,
+        )
+        for name in ("data_system", "big_segment_store", "event_processor")
+    }
+    client._data_system = components["data_system"]
+    client._AsyncLDClient__big_segment_store_manager = components["big_segment_store"]
+    client._event_processor = components["event_processor"]
+
+    # The failure is logged, not raised.
+    await client.close()
+    # A second close() is a no-op and stops nothing again.
+    await client.close()
+
+    assert stopped == ["data_system", "big_segment_store", "event_processor"]
