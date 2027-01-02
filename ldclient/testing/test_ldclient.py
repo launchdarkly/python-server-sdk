@@ -201,3 +201,76 @@ def test_store_data_set_ordering_treats_null_prerequisites_as_empty():
     # The store receives every flag, and the prerequisite comes first.
     assert store.received_data is not None
     assert list(store.received_data[FEATURES].keys()) == ["b", "a"]
+
+
+class _RecordingComponent:
+    """Component stub that records stop() calls, optionally raising."""
+
+    def __init__(self, name, stopped, error=None):
+        self._name = name
+        self._stopped = stopped
+        self._error = error
+
+    def stop(self):
+        self._stopped.append(self._name)
+        if self._error is not None:
+            raise self._error
+
+
+def _client_with_recording_components(stopped, failing=None):
+    client = make_offline_client()
+    components = {
+        name: _RecordingComponent(
+            name,
+            stopped,
+            error=RuntimeError("stop failed") if name == failing else None,
+        )
+        for name in ("event_processor", "data_system", "big_segment_store")
+    }
+    client._event_processor = components["event_processor"]
+    client._data_system = components["data_system"]
+    client._LDClient__big_segment_store_manager = components["big_segment_store"]
+    return client
+
+
+@pytest.mark.parametrize(
+    "failing", ["event_processor", "data_system", "big_segment_store"]
+)
+def test_close_stops_every_component_even_if_one_fails(failing):
+    stopped = []
+    client = _client_with_recording_components(stopped, failing=failing)
+
+    # The failure is logged, not raised, and does not orphan the components
+    # that stop after the failing one.
+    client.close()
+
+    assert stopped == ["event_processor", "data_system", "big_segment_store"]
+
+
+def test_close_is_idempotent():
+    stopped = []
+    client = _client_with_recording_components(stopped)
+
+    client.close()
+    client.close()
+
+    # Each component -- including the application's big segment store -- is
+    # stopped exactly once, however many times close() is called.
+    assert stopped == ["event_processor", "data_system", "big_segment_store"]
+
+
+def test_close_from_within_component_stop_does_not_deadlock_or_double_stop():
+    stopped = []
+    client = _client_with_recording_components(stopped)
+    original_stop = client._event_processor.stop
+
+    def reentrant_stop():
+        # A listener reached while stopping may call close() again; it must
+        # return immediately instead of waiting on the in-progress close.
+        client.close()
+        original_stop()
+
+    client._event_processor.stop = reentrant_stop
+    client.close()
+
+    assert stopped == ["event_processor", "data_system", "big_segment_store"]
